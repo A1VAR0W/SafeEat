@@ -399,16 +399,11 @@ fn combine(item: &Product, evidence: &[Evidence], today: NaiveDate) -> Answer {
             assessment.provenance = Some(provenance(&assessment, EvidenceSource::Community));
             answer(AiOutcome::GlutenSuspected, line, Some(assessment))
         }
-        (None, Some(claim)) if claim.weight >= 2 && !blocked => {
-            let message = if claim.from.photo.is_some() {
-                "El envase pone «SIN GLUTEN». Comprueba que el tuyo también.".into()
-            } else {
-                format!(
-                    "«Sin gluten» según {}. Compruébalo en tu envase.",
-                    claim.source()
-                )
-            };
-            answer(AiOutcome::NoGlutenSeen, message, None)
+        // Only the packet itself reassures. That a page is about this barcode is ChatGPT's
+        // word, which nobody has checked.
+        (None, Some(claim)) if claim.weight == 3 && !blocked => {
+            let message = "El envase pone «SIN GLUTEN». Comprueba que el tuyo también.";
+            answer(AiOutcome::NoGlutenSeen, message.into(), None)
         }
         (None, Some(claim)) => {
             let message = format!(
@@ -430,7 +425,7 @@ fn combine(item: &Product, evidence: &[Evidence], today: NaiveDate) -> Answer {
             if !blocked
                 && (item.ingredients.is_none()
                     || item.assessment.finding == Some(GlutenFinding::NoGlutenIdentified))
-                && reads.iter().any(|r| r.clean && r.weight >= 2) =>
+                && reads.iter().any(|r| r.clean && r.weight == 3) =>
         {
             let message = "No ve gluten en los ingredientes. Mira si tu envase avisa de trazas.";
             answer(AiOutcome::NoGlutenSeen, message.into(), None)
@@ -888,12 +883,10 @@ mod tests {
     }
 
     #[test]
-    fn only_this_product_reassures_and_never_as_gluten_free() {
+    fn only_a_recent_photo_reassures_and_never_as_gluten_free() {
         for good in [
             photo("2026-04-07", "SIN GLUTEN"),
-            shop(true, "Sin gluten"),
             photo("2026-04-07", CLEAN),
-            shop(true, CLEAN),
         ] {
             let a = answer(std::slice::from_ref(&good));
             assert_eq!(a.outcome, AiOutcome::NoGlutenSeen, "{good:?}");
@@ -901,7 +894,9 @@ mod tests {
         }
         for doubtful in [
             photo("2019-04-07", "SIN GLUTEN"),
+            shop(true, "Sin gluten"),
             shop(false, "Sin gluten"),
+            shop(true, CLEAN),
             shop(false, CLEAN),
             Evidence {
                 complete: false,
@@ -932,10 +927,10 @@ mod tests {
         // One the rules already read whole, and clean, is.
         let mut clean = item;
         clean.assessment.finding = Some(GlutenFinding::NoGlutenIdentified);
-        let a = combine(&clean, &[shop(true, CLEAN)], day("2026-12-28"));
+        let a = combine(&clean, &[photo("2026-04-07", CLEAN)], day("2026-12-28"));
         assert_eq!(a.outcome, AiOutcome::NoGlutenSeen);
-        // Another size or variety does not clear it either.
-        let a = combine(&clean, &[shop(false, CLEAN)], day("2026-12-28"));
+        // A page does not clear it either.
+        let a = combine(&clean, &[shop(true, CLEAN)], day("2026-12-28"));
         assert_eq!(a.outcome, AiOutcome::Undetermined);
     }
 
