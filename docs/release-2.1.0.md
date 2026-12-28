@@ -1,6 +1,6 @@
 # SafeEat 2.1.0
 
-**Servidor en producción desde el 28-12-2026** (`16401613b637`, migraciones 019 y 020), probada antes en el móvil por cable. No se ha desplegado en preproducción, por decisión del propietario.
+**Servidor en producción desde el 28-12-2026** (`16401613b637`, migraciones 019 y 020), probada antes en el móvil por cable. Actualizado el mismo día a `c11085c703ed` (migración 021): consulta automática a ChatGPT. Las apps publicadas no cambian. No se ha desplegado en preproducción, por decisión del propietario.
 
 ## Publicado
 
@@ -25,6 +25,14 @@
 - Si ChatGPT no responde o el plan ha llegado a su límite, la foto se lee en el móvil, como hasta ahora.
 
 - Si la foto viene de un código escaneado y ella ha comparado el texto, el producto se guarda con su código, su texto y su foto. El siguiente escaneo responde desde la base de datos, sin foto y sin ChatGPT. Lo guardado puede avisar de gluten, pero nunca sale como «sin gluten» confirmado: para eso está su propio veredicto.
+
+## Consulta automática a ChatGPT al escanear
+
+- Si un producto con ficha en Open Food Facts sale en duda y quien lo abre tiene una cuenta de confianza, el servidor pregunta solo a ChatGPT: copia las fotos públicas del envase y busca su ficha en internet. Tarda unos 20-30 segundos y se guarda 30 días para todos (`product_lookups`, migración 021).
+- Las reglas de SafeEat deciden con lo copiado (ver `SAFETY.md`). Una página web puede avisar, pero nunca tranquilizar: eso solo lo hace una foto reciente del envase.
+- Codex busca en internet con otro programa, `codex-code-mode-host`, que va en la imagen `photo-ai`. Sin él todas las búsquedas salían vacías; ahora una búsqueda que falla no se guarda como «no hay nada».
+- Probado en el servidor el 28-12-2026: fotos en 17 s, webs en 15-21 s, 95 MB de 512. Sin probar desde la app con una cuenta de confianza.
+- Los textos «Preguntando a ChatGPT…» y «Analizado por ChatGPT» al escanear necesitan publicar la app 2.1.1; la 2.1.0 enseña la misma respuesta con los textos anteriores.
 
 ## Reseñas de restaurantes
 
