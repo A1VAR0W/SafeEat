@@ -19,9 +19,9 @@ Solo cambian los textos al escanear un producto en duda («Preguntando a ChatGPT
 - **Datos:** 1.876 locales con una página que habla de opciones sin gluten.
 - **Foto con ChatGPT:** encendida el 28-12-2026 (`labelReader: true`), con la sesión del propietario en el volumen `safeeat_codex-login`. Para apagarla: quitar `AI_PHOTO_URL` del `.env` de producción y volver a desplegar. Volver a ejecutar `codex login` borra la sesión anterior aunque no se termine.
 
-## Pendiente del propietario
+## Aviso de actualización en Android
 
-- **Aviso de actualización dentro de la app de Android:** necesita una release pública (`v2.1.1`) en GitHub y cambiar `releases/latest.json`.
+Activo desde el 28-12-2026: release pública [v2.1.1](https://github.com/A1VAR0W/SafeEat/releases/tag/v2.1.1) y `releases/latest.json` con versionCode 2000049 (copia: `latest.json.bak-2.0.5-20261228`). Lo ven las apps de producción anteriores; las de preproducción leen otro fichero y hay que actualizarlas a mano. La ventana de aviso no se ha visto en un móvil con esta versión.
 
 ## Foto de ingredientes con ChatGPT
 
