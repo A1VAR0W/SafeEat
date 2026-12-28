@@ -13,6 +13,7 @@
 use safeeat_contracts::{
     AiCheckStatus, AiItemVerdict, AiOutcome, Assessment, Certification, EvidenceSource, Freshness,
     GlutenFinding, GlutenStatus, IngredientClass, IngredientFinding, Product, VerdictValue,
+    CHATGPT,
 };
 
 /// Short explanation under an answer that is not a confirmation either way.
@@ -20,9 +21,15 @@ pub const UNDETERMINED_BRIEF: &str =
     "La información disponible no permite determinar si este producto es apto para celíacos.";
 
 /// The explanation under the one-line answer, when the answer alone leaves her guessing.
-pub fn brief(p: &Product, summary: &Summary) -> Option<&'static str> {
-    (summary.tone == Tone::Unknown && p.assessment.status == GlutenStatus::Unknown)
-        .then_some(UNDETERMINED_BRIEF)
+pub fn brief(p: &Product, summary: &Summary) -> Option<String> {
+    if p.assessment.status != GlutenStatus::Unknown {
+        return None;
+    }
+    // What ChatGPT found is the answer she is waiting for.
+    if let Some(review) = p.ai_review.as_ref().filter(|r| r.model == CHATGPT) {
+        return Some(review.message.clone());
+    }
+    (summary.tone == Tone::Unknown).then(|| UNDETERMINED_BRIEF.into())
 }
 
 /// Engine reasons that only repeat the card's title ("No se ha podido determinar la
@@ -31,10 +38,12 @@ pub fn shown_reasons(a: &Assessment) -> Vec<String> {
     a.reasons
         .iter()
         .filter(|r| {
-            !(r.code == "INSUFFICIENT_EVIDENCE"
-                && r.message
-                    .starts_with("No se ha podido determinar la presencia de gluten")
-                && a.reasons.len() > 1)
+            // ChatGPT's own card says it, with where it read it.
+            !(r.code == "CHATGPT_LOOKUP" && a.status == GlutenStatus::Unknown)
+                && !(r.code == "INSUFFICIENT_EVIDENCE"
+                    && r.message
+                        .starts_with("No se ha podido determinar la presencia de gluten")
+                    && a.reasons.len() > 1)
         })
         .map(|r| r.message.clone())
         .collect()
@@ -213,6 +222,21 @@ fn plural(n: i64, one: &str, many: &str) -> String {
 }
 
 pub fn summary(p: &Product) -> Summary {
+    let summary = summary_of(p);
+    // Only under an answer the analysis gave: hers and the community's go first.
+    let by_chatgpt = p.ai_review.as_ref().is_some_and(|r| {
+        r.model == CHATGPT && !matches!(r.outcome, AiOutcome::Pending | AiOutcome::ModelError)
+    });
+    if by_chatgpt && summary.text == short_title(&p.assessment) {
+        return Summary {
+            warning: Some("Analizado por ChatGPT"),
+            ..summary
+        };
+    }
+    summary
+}
+
+fn summary_of(p: &Product) -> Summary {
     // Her own verdict is what she trusts most.
     if let Some(v) = &p.my_verdict {
         // A verdict given on other ingredients or other allergen/trace information is
@@ -291,7 +315,23 @@ pub fn summary(p: &Product) -> Summary {
                 warning: None,
             };
         }
-        match ai_note(p).map(|n| n.outcome) {
+        let note = ai_note(p);
+        let chatgpt = note.as_ref().is_some_and(|n| n.model == CHATGPT);
+        match note.map(|n| n.outcome) {
+            Some(AiOutcome::NoGlutenSeen) if chatgpt => {
+                return Summary {
+                    tone: Tone::Info,
+                    text: "ChatGPT no ve gluten · mira tu envase".into(),
+                    warning: Some("Analizado por ChatGPT"),
+                }
+            }
+            Some(AiOutcome::Pending) if chatgpt => {
+                return Summary {
+                    tone: Tone::Unknown,
+                    text: "Preguntando a ChatGPT…".into(),
+                    warning: None,
+                }
+            }
             // Orientative only: the AI never certifies and cannot see traces.
             Some(AiOutcome::NoGlutenSeen) => {
                 return Summary {
@@ -522,6 +562,12 @@ pub fn ai_note(p: &Product) -> Option<AiNote> {
         AiOutcome::Pending => (Tone::Unknown, "Consultando a la IA…"),
         AiOutcome::Other => return None,
     };
+    let title = match outcome {
+        _ if model != CHATGPT => title,
+        AiOutcome::Pending => "Preguntando a ChatGPT…",
+        AiOutcome::ModelError => "No se ha podido preguntar a ChatGPT",
+        _ => "Analizado por ChatGPT",
+    };
     Some(AiNote {
         outcome,
         tone,
@@ -589,6 +635,55 @@ mod tests {
         })
     }
 
+    #[test]
+    fn what_chatgpt_found_is_said_first_and_never_in_green() {
+        let by_chatgpt = |status: &str, finding, outcome| Product {
+            ai_review: review(outcome).map(|r| AiReview {
+                model: CHATGPT.into(),
+                ..r
+            }),
+            ..with_finding(status, finding)
+        };
+        let insufficient = GlutenFinding::InsufficientInformation;
+        let p = by_chatgpt("UNKNOWN", insufficient, AiOutcome::Pending);
+        let s = summary(&p);
+        assert_eq!(
+            (s.tone, s.text.as_str()),
+            (Tone::Unknown, "Preguntando a ChatGPT…")
+        );
+        assert_eq!(s.warning, None);
+        for (status, finding, outcome, tone) in [
+            ("UNKNOWN", insufficient, AiOutcome::NoGlutenSeen, Tone::Info),
+            (
+                "UNKNOWN",
+                insufficient,
+                AiOutcome::Undetermined,
+                Tone::Unknown,
+            ),
+            (
+                "UNKNOWN",
+                GlutenFinding::Contradictory,
+                AiOutcome::Undetermined,
+                Tone::Unknown,
+            ),
+            (
+                "CONTAINS_GLUTEN",
+                GlutenFinding::DeclaredGluten,
+                AiOutcome::GlutenSuspected,
+                Tone::Danger,
+            ),
+        ] {
+            let p = by_chatgpt(status, finding, outcome);
+            let s = summary(&p);
+            assert_eq!(s.tone, tone, "{status}");
+            assert_eq!(s.warning, Some("Analizado por ChatGPT"), "{status}");
+            let shown = (status == "UNKNOWN").then(|| "m".to_string());
+            assert_eq!(brief(&p, &s), shown);
+        }
+        let failed = by_chatgpt("UNKNOWN", insufficient, AiOutcome::ModelError);
+        assert_eq!(summary(&failed).warning, None);
+    }
+
     /// Regression 8410044005008: no gluten warning, no "sin gluten", neutral.
     #[test]
     fn no_gluten_identified_is_neutral_and_says_what_is_missing() {
@@ -645,7 +740,10 @@ mod tests {
             shown_reasons(&p.assessment),
             ["No reconocemos «x». Compruébalo en el envase."]
         );
-        assert_eq!(brief(&p, &summary(&p)), Some(UNDETERMINED_BRIEF));
+        assert_eq!(
+            brief(&p, &summary(&p)),
+            Some(UNDETERMINED_BRIEF.to_string())
+        );
         // Alone, it is the only explanation there is: kept.
         p.assessment.reasons.truncate(1);
         assert_eq!(shown_reasons(&p.assessment).len(), 1);

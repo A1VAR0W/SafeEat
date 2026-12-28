@@ -31,6 +31,7 @@ use tokio::sync::{Semaphore, SemaphorePermit};
 use safeeat_gluten_engine::{catalog::without_claims, normalize};
 
 use crate::place_finder::{self, FoundPlace};
+use crate::product_lookup::{self, Evidence, Question};
 
 /// The API waits a little longer than the reader, and the app longer than the API.
 const CODEX_TIMEOUT: Duration = Duration::from_secs(45);
@@ -78,7 +79,10 @@ pub struct Reading {
 
 /// Strict reading of the model's answer: the schema, within bounds and consistent.
 pub fn parse_reading(answer: &str) -> Result<Reading> {
-    let raw: Reading = serde_json::from_str(answer.trim()).context("not the schema")?;
+    checked(serde_json::from_str(answer.trim()).context("not the schema")?)
+}
+
+pub(crate) fn checked(raw: Reading) -> Result<Reading> {
     let text = raw.text.trim().to_string();
     ensure!(text.chars().count() <= MAX_TEXT, "text too long");
     ensure!(
@@ -158,6 +162,8 @@ struct Codex {
     turn: Semaphore,
     /// Its own turn, so the monthly search never makes her wait for a photo.
     search: Semaphore,
+    /// Products in doubt, apart from the photos she takes: the photos of one and its page.
+    product: Semaphore,
 }
 
 /// The account's small model, which uses less of the plan's allowance: that is shared with
@@ -305,6 +311,22 @@ async fn find(
     })
 }
 
+/// A product the rules left in doubt: its public photos or, without them, its page.
+async fn product(
+    State(codex): State<Arc<Codex>>,
+    Json(question): Json<Question>,
+) -> Result<Json<Vec<Evidence>>, StatusCode> {
+    let _turn = codex
+        .product
+        .try_acquire()
+        .map_err(|_| StatusCode::TOO_MANY_REQUESTS)?;
+    let result = product_lookup::ask(&codex.bin, &question).await;
+    result.map(Json).map_err(|error| {
+        tracing::warn!(error = format!("{error:#}"), "product not looked up");
+        StatusCode::BAD_GATEWAY
+    })
+}
+
 /// The `photo-reader` server. Private network only: it has no authentication of its own.
 pub fn router(bin: String) -> Router {
     Router::new()
@@ -312,10 +334,16 @@ pub fn router(bin: String) -> Router {
         .route("/read", post(read))
         .route("/find", post(find))
         .layer(DefaultBodyLimit::max(MAX_PHOTO))
+        // Three photos, in base64.
+        .route(
+            "/product",
+            post(product).layer(DefaultBodyLimit::max(4 * MAX_PHOTO)),
+        )
         .with_state(Arc::new(Codex {
             bin,
             turn: Semaphore::new(1),
             search: Semaphore::new(1),
+            product: Semaphore::new(2),
         }))
 }
 

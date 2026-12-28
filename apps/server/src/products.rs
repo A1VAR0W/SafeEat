@@ -29,6 +29,7 @@ use crate::error::{ApiError, ApiResult};
 use crate::extract::{is_trusted, AuthUser, JsonBody, MaybeUser, QueryMap};
 use crate::metrics;
 use crate::permissions::review_note;
+use crate::product_lookup;
 use crate::providers::food_data_central::enriched_barcode;
 use crate::providers::ExternalProduct;
 use crate::ratelimit::{per_hour, per_minute, Limit};
@@ -47,9 +48,9 @@ const LABEL_LIMIT: Limit = per_hour("label-reading", 120);
 /// By account: each reading spends the ChatGPT plan logged in on the server.
 const LABELS_PER_HOUR: u32 = 30;
 /// What the reader writes where it could not read.
-const UNREAD_MARK: &str = "[ilegible]";
+pub const UNREAD_MARK: &str = "[ilegible]";
 const VERDICT_LIMIT: Limit = per_hour("product-verdict", 60);
-const COMMUNITY_SOURCE: &str = "Comunidad SafeEat";
+pub const COMMUNITY_SOURCE: &str = "Comunidad SafeEat";
 
 #[derive(sqlx::FromRow, Clone)]
 pub struct Contribution {
@@ -105,7 +106,7 @@ fn timed(run: impl FnOnce() -> Analysis) -> Analysis {
 
 /// Years after which a source's data is called old, and after which its "sin gluten"
 /// is no longer accepted (recipes change; the label in the shop is what counts).
-const OLD_DATA_YEARS: i64 = 3;
+pub const OLD_DATA_YEARS: i64 = 3;
 const OLD_CLAIM_YEARS: i64 = 5;
 
 /// Analysis of a provider product. The list shown is analysed first; the record's
@@ -310,7 +311,7 @@ pub async fn with_reports_many(state: &AppState, items: Vec<Product>) -> ApiResu
         })
         .collect();
     if ids.is_empty() {
-        return Ok(ai_check::attach(state, items).await);
+        return product_lookup::attach(state, ai_check::attach(state, items).await).await;
     }
     let rows = sqlx::query_as::<_, (String, i64, i64, i64, i64)>(
         "WITH reports AS (SELECT r.product_id,r.status,
@@ -350,7 +351,7 @@ pub async fn with_reports_many(state: &AppState, items: Vec<Product>) -> ApiResu
             }
         })
         .collect();
-    Ok(ai_check::attach(state, items).await)
+    product_lookup::attach(state, ai_check::attach(state, items).await).await
 }
 
 pub async fn with_reports(state: &AppState, item: Product) -> ApiResult<Product> {
@@ -947,7 +948,11 @@ async fn by_barcode(
 ) -> ApiResult<Json<Product>> {
     let code = util::barcode_param(&code)?;
     let item = barcode(&state, &code).await?;
-    Ok(Json(decorate(&state, item, user.map(|u| u.id)).await?))
+    let user = user.map(|u| u.id);
+    let item = decorate(&state, item, user).await?;
+    Ok(Json(
+        product_lookup::ask_if_in_doubt(&state, item, user).await,
+    ))
 }
 
 /// "Solo sin gluten declarado": food evidence only. A personal verdict never puts a
@@ -1038,12 +1043,14 @@ async fn search(
 }
 
 /// The rules' answer on the text of a label photo, however it was read.
-fn label_assessment(text: &str, reviewed: bool) -> Assessment {
+const LABEL_SOURCE: &str = "Etiqueta revisada por el usuario";
+
+pub fn label_assessment(source: &str, text: &str, reviewed: bool) -> Assessment {
     timed(|| {
         analyze(
             &GlutenInput {
                 ingredients: Some(text.to_string()),
-                source: "Etiqueta revisada por el usuario".into(),
+                source: source.into(),
                 origin: Some(Origin::Ocr),
                 reviewed: Some(reviewed),
                 ..Default::default()
@@ -1079,7 +1086,7 @@ async fn analyze_text(
         community_contribution: false,
         gluten_reports: None,
         verified_gluten_reports: None,
-        assessment: label_assessment(&text, reviewed),
+        assessment: label_assessment(LABEL_SOURCE, &text, reviewed),
         ingredients: Some(text),
         nutrition: NutritionInput::default(),
         quality: score_nutrition(&NutritionInput::default()),
@@ -1149,7 +1156,7 @@ async fn read_label(
     // A whole copy with nothing the model takes for gluten is judged as a read label, not
     // as text with holes. The app says who read it and never calls it "gluten free".
     let whole = reading.complete && reading.gluten_words.is_empty();
-    let assessment = label_assessment(&reading.text, whole);
+    let assessment = label_assessment(LABEL_SOURCE, &reading.text, whole);
     Ok(Json(LabelReading {
         readable: reading.readable,
         complete: reading.complete,
@@ -1167,6 +1174,7 @@ async fn product(
     let id = product_id(&id)?;
     let user = user.map(|u| u.id);
     let item = get_product(&state, &id, user).await?;
+    let item = product_lookup::ask_if_in_doubt(&state, item, user).await;
     Ok(Json(
         with_verdicts(&state, vec![item], user).await?.remove(0),
     ))
@@ -1243,13 +1251,16 @@ pub fn decode_jpeg(encoded: &str) -> ApiResult<Vec<u8>> {
     Ok(input)
 }
 
+/// A phone photo at its usual size; decoded, three bytes a pixel.
+const MAX_PIXELS: u64 = 16_000_000;
+
 /// Decode, apply EXIF orientation, fit inside `max`×`max` (never enlarge) and re-encode as JPEG.
 pub fn normalize_photo(input: &[u8], max: u32, quality: u8) -> Result<Vec<u8>, String> {
     use image::{ImageDecoder, ImageReader};
     let reader = ImageReader::with_format(std::io::Cursor::new(input), image::ImageFormat::Jpeg);
     let mut decoder = reader.into_decoder().map_err(|e| e.to_string())?;
     let (w, h) = decoder.dimensions();
-    if u64::from(w) * u64::from(h) > 10_000_000 {
+    if u64::from(w) * u64::from(h) > MAX_PIXELS {
         return Err("too many pixels".into());
     }
     let orientation = decoder.orientation().map_err(|e| e.to_string())?;
@@ -1265,7 +1276,7 @@ pub fn normalize_photo(input: &[u8], max: u32, quality: u8) -> Result<Vec<u8>, S
     Ok(out)
 }
 
-async fn normalize_async(input: Vec<u8>, max: u32, quality: u8) -> ApiResult<Vec<u8>> {
+pub async fn normalize_async(input: Vec<u8>, max: u32, quality: u8) -> ApiResult<Vec<u8>> {
     tokio::task::spawn_blocking(move || normalize_photo(&input, max, quality))
         .await
         .map_err(|_| ApiError::internal())?

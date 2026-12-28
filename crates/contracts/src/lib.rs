@@ -366,6 +366,9 @@ pub struct Product {
     pub data_updated_at: Option<String>,
 }
 
+/// `AiReview::model` when ChatGPT looked at the label photos and pages of the product.
+pub const CHATGPT: &str = "ChatGPT";
+
 /// Outcome of the AI review of a product. New variants read as `Other`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Hash)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]

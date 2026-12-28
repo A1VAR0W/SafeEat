@@ -24,6 +24,7 @@ mod metrics;
 mod migrate;
 mod permissions;
 mod place_finder;
+mod product_lookup;
 mod products;
 mod providers;
 mod ratelimit;

@@ -2,6 +2,7 @@
 
 use std::time::Duration;
 
+use chrono::NaiveDate;
 use safeeat_contracts::{Certification, InformationSource, NutritionInput};
 use safeeat_gluten_engine::{GlutenInput, Origin};
 use serde_json::{Map, Value};
@@ -304,6 +305,70 @@ pub fn normalize_search_hit(value: &Value) -> Option<ExternalProduct> {
     Some(item)
 }
 
+const PHOTOS_URL: &str = "https://images.openfoodfacts.org/images/products/";
+const MAX_PHOTO: u64 = 8_000_000;
+const PHOTO_TIMEOUT: Duration = Duration::from_secs(15);
+/// Open Food Facts' public copy of the photos as they were taken, on Amazon. It answers
+/// in tenths of a second where their own server often leaves a download hanging, but the
+/// newest may be missing.
+const PHOTOS_COPY_URL: &str = "https://openfoodfacts-images.s3.eu-west-3.amazonaws.com/data/";
+/// Photos of the ingredients asked about: with more than two, the older ones add nothing.
+const INGREDIENT_PHOTOS: usize = 2;
+
+/// A public photo of the label.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct LabelPhoto {
+    pub uploaded: NaiveDate,
+    /// Where it is, best first.
+    urls: [String; 2],
+}
+
+fn label_photos(barcode: &str, product: &Value) -> Vec<LabelPhoto> {
+    let of = |kind: &str| {
+        let mut found: Vec<LabelPhoto> = product["selected_images"][kind]["display"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter_map(|(language, url)| {
+                let image = &product["images"][format!("{kind}_{language}")];
+                label_photo(barcode, &product["images"], image, url.as_str()?)
+            })
+            .collect();
+        found.sort_by(|a, b| b.cmp(a));
+        // The same photo, chosen for two languages.
+        found.dedup_by(|a, b| a.urls[0] == b.urls[0]);
+        found
+    };
+    let mut out = of("ingredients");
+    out.truncate(INGREDIENT_PHOTOS);
+    let mut rest = [of("front"), of("packaging")].concat();
+    rest.sort_by(|a, b| b.cmp(a));
+    out.extend(rest);
+    out
+}
+
+fn label_photo(barcode: &str, images: &Value, image: &Value, url: &str) -> Option<LabelPhoto> {
+    let number = |value: &Value| match value {
+        Value::String(text) => text.parse::<i64>().ok(),
+        value => value.as_i64(),
+    };
+    let id = number(image.get("imgid")?)?;
+    let at = number(images.get(id.to_string())?.get("uploaded_t")?)?;
+    let (folder, _) = url.strip_prefix(PHOTOS_URL)?.rsplit_once('/')?;
+    // The folder is the barcode, padded with zeros: never another product's photo.
+    let digits = folder.replace('/', "");
+    if digits.trim_start_matches('0') != barcode.trim_start_matches('0') {
+        return None;
+    }
+    Some(LabelPhoto {
+        uploaded: chrono::DateTime::from_timestamp(at, 0)?.date_naive(),
+        urls: [
+            format!("{PHOTOS_COPY_URL}{folder}/{id}.jpg"),
+            url.replace(".400.jpg", ".full.jpg"),
+        ],
+    })
+}
+
 impl OpenFoodFacts {
     pub fn new(http: reqwest::Client, base_url: String, search_url: String) -> Self {
         Self {
@@ -320,6 +385,46 @@ impl OpenFoodFacts {
     /// Product reads still free this minute.
     pub fn spare_reads(&self) -> usize {
         self.reads.spare()
+    }
+
+    /// Public photos of the label, newest first and those of the ingredients before the
+    /// rest, with the day they were uploaded.
+    pub async fn label_photos(&self, barcode: &str) -> Result<Vec<LabelPhoto>, ApiError> {
+        self.reads.take()?;
+        let url = format!(
+            "{}/api/v2/product/{barcode}?fields=images,selected_images",
+            self.base_url
+        );
+        let raw = provider_json(self.http.get(url), Duration::from_secs(8)).await?;
+        Ok(raw
+            .as_ref()
+            .and_then(|r| r.get("product"))
+            .map(|product| label_photos(barcode, product))
+            .unwrap_or_default())
+    }
+
+    /// One of those photos, whole.
+    pub async fn photo(&self, photo: &LabelPhoto) -> Result<Vec<u8>, ApiError> {
+        for url in &photo.urls {
+            match self.download(url).await {
+                Ok(Some(photo)) => return Ok(photo),
+                Ok(None) => tracing::warn!(url, "label photo too big"),
+                Err(error) => tracing::info!(%error, "label photo not downloaded"),
+            }
+        }
+        Err(ApiError::provider_unavailable())
+    }
+
+    async fn download(&self, url: &str) -> reqwest::Result<Option<Vec<u8>>> {
+        let request = self.http.get(url).timeout(PHOTO_TIMEOUT);
+        let response = request.send().await?.error_for_status()?;
+        if response
+            .content_length()
+            .is_none_or(|bytes| bytes > MAX_PHOTO)
+        {
+            return Ok(None);
+        }
+        Ok(Some(response.bytes().await?.to_vec()))
     }
 
     pub async fn get_by_barcode(&self, barcode: &str) -> Result<Option<ExternalProduct>, ApiError> {
@@ -431,6 +536,36 @@ impl OpenFoodFacts {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn label_photos_are_the_newest_public_ones() {
+        let url = |name: &str| format!("{PHOTOS_URL}841/{name}.400.jpg");
+        let product = serde_json::json!({
+            "selected_images": {
+                "front": {"display": {"es": url("front")}},
+                "ingredients": {"display": {"es": url("old"), "en": url("new"),
+                    "de": url("new"), "fr": "https://evil.example/x.400.jpg"}},
+            },
+            "images": {
+                "front_es": {"imgid": "1"}, "ingredients_es": {"imgid": 2}, "ingredients_en": {"imgid": "3"},
+                "ingredients_fr": {"imgid": "3"}, "ingredients_de": {"imgid": "3"},
+                "1": {"uploaded_t": 1675555200}, "2": {"uploaded_t": "1740268800"}, "3": {"uploaded_t": 1775520000},
+            },
+        });
+        let found = label_photos("0841", &product);
+        assert!(label_photos("842", &product).is_empty());
+        let names: Vec<&str> = found
+            .iter()
+            .map(|p| &p.urls[1][PHOTOS_URL.len()..])
+            .collect();
+        assert_eq!(
+            names,
+            ["841/new.full.jpg", "841/old.full.jpg", "841/front.full.jpg"]
+        );
+        assert_eq!(found[1].uploaded.to_string(), "2025-02-23");
+        assert_eq!(found[1].urls[0], format!("{PHOTOS_COPY_URL}841/2.jpg"));
+        assert!(label_photos("841", &serde_json::json!({})).is_empty());
+    }
 
     #[test]
     fn normalizes_product() {

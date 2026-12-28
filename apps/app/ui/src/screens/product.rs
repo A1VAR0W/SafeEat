@@ -86,7 +86,7 @@ pub fn ProductScreen(id: String) -> impl IntoView {
         let pending = state.with(|s| {
             matches!(s, Some(Ok(p)) if verdict::ai_note(p).is_some_and(|a| a.outcome == AiOutcome::Pending))
         });
-        if pending && polls.get_value() < 12 {
+        if pending && polls.get_value() < 30 {
             polls.update_value(|n| *n += 1);
             set_timeout(load, std::time::Duration::from_secs(10));
         }
@@ -423,7 +423,7 @@ fn AiCard(ai: AiNote) -> impl IntoView {
                 <span class="icon" inner_html=icons::ALERT></span>
                 <p>"No es una certificación. La IA puede equivocarse y no detecta trazas ni contaminación cruzada. Revisa siempre la etiqueta."</p>
             </div>
-            <p class="muted small">{ai.model.clone()}</p>
+            {(ai.model != safeeat_contracts::CHATGPT).then(|| view! { <p class="muted small">{ai.model.clone()}</p> })}
         </section>
     }
     .into_any()
