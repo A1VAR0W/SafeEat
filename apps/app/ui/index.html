@@ -10,7 +10,14 @@
     <link data-trunk rel="copy-file" href="public/map.js" />
     <link data-trunk rel="copy-file" href="public/offline-map.js" />
     <link data-trunk rel="copy-file" href="public/ocr.js" />
-    <link data-trunk rel="rust" data-wasm-opt="z" data-bin="safeeat-ui" />
+    <!-- The features rustc uses by default: `strip` removes the section that lists them. -->
+    <link
+      data-trunk
+      rel="rust"
+      data-wasm-opt="z"
+      data-wasm-opt-params="--enable-bulk-memory --enable-bulk-memory-opt --enable-nontrapping-float-to-int --enable-sign-ext --enable-mutable-globals --enable-multivalue --enable-reference-types"
+      data-bin="safeeat-ui"
+    />
     <script src="offline-map.js" defer></script>
     <script src="map.js" defer></script>
     <script src="ocr.js" defer></script>
