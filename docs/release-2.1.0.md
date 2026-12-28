@@ -1,6 +1,19 @@
-# SafeEat 2.1.0 (preparada, sin publicar)
+# SafeEat 2.1.0
 
-Estado a 28 de diciembre de 2026: el código está hecho y probado en local. Versión 2.1.0 del servidor y de la app, todavía sin desplegar.
+**Servidor en producción desde el 28-12-2026** (`16401613b637`, migraciones 019 y 020), probada antes en el móvil por cable. No se ha desplegado en preproducción, por decisión del propietario.
+
+## Publicado
+
+- **iPhone (SideStore):** `SafeEat-2.1.0-production.ipa`, 11.687.810 bytes, `CFBundleVersion` 21001, SHA-256 `f96fd70ff44cc3f383c07238b8f0862e0396616054409c1e415712db0a0bfcbd`. Sin probar en un iPhone real.
+- **Android:** `SafeEat-2.1.0-production.apk` y `SafeEat-latest.apk`, 14.107.628 bytes, versionCode 2000048, run 52306332692, SHA-256 `96a23346ee53f486626ef93ca9ee2e21336c515baf3f01700e4801fc3cb7ecd4`. Firmado con el certificado de siempre (`fac61745…3b9c`): se instala encima.
+- **Copias de lo anterior:** `*.bak-2.0.5-20261228` junto a cada fichero; nginx en `safeeat-funnel.conf.before-210`; base de datos en `backups/postgres/safeeat-20261228T132957Z.dump`.
+- **Tareas del servidor:** `safeeat-restaurants.timer` (domingos) y `safeeat-gluten-free.timer` (día 1 de cada mes).
+- **Datos:** 1.876 locales con una página que habla de opciones sin gluten.
+
+## Pendiente del propietario
+
+- **Foto con ChatGPT:** el contenedor `photo-ai` está en marcha pero sin sesión. Falta `docker exec -it safeeat-photo-ai-1 codex login --device-auth` y añadir `AI_PHOTO_URL=http://photo-ai:8090` al `.env` de producción. Hasta entonces la foto se lee en el móvil.
+- **Aviso de actualización dentro de la app de Android:** necesita la release pública `v2.1.0` en GitHub y cambiar `releases/latest.json`.
 
 ## Foto de ingredientes con ChatGPT
 
@@ -72,9 +85,3 @@ Estado a 28 de diciembre de 2026: el código está hecho y probado en local. Ver
 
 - Los enlaces a otras webs y a Google Maps se abren fuera de la app: antes, en Android, la página ocupaba el sitio de SafeEat sin forma de volver.
 - Con MindGarden activo en el mismo móvil, el navegador por defecto tiene que ser Chrome: MindGarden cierra los demás.
-
-## Antes de desplegar
-
-- Instalar `nginx-funnel.conf`: el actual rechaza con un 413 cualquier foto de más de 32 kB.
-- Activar ChatGPT en el servidor: ver «Label photos with ChatGPT» en `infrastructure/production/README.md`.
-- Tras la migración 019, lanzar a mano `find-gluten-free madrid extremadura cordoba spain` y activar `safeeat-gluten-free.timer`: hasta entonces no hay sitios con opciones sin gluten.
