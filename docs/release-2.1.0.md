@@ -12,7 +12,7 @@
 
 ## Pendiente del propietario
 
-- **Foto con ChatGPT:** el contenedor `photo-ai` está en marcha pero sin sesión. Falta `docker exec -it safeeat-photo-ai-1 codex login --device-auth` y añadir `AI_PHOTO_URL=http://photo-ai:8090` al `.env` de producción. Hasta entonces la foto se lee en el móvil.
+- **Foto con ChatGPT:** el contenedor `safeeat-photo-ai-1` está en marcha pero sin sesión. Tres pasos: `docker exec -it safeeat-photo-ai-1 codex login --device-auth`; añadir `AI_PHOTO_URL=http://photo-ai:8090` al `.env` de producción; y volver a desplegar, porque la API solo lee esa línea al crearse. Hasta entonces la foto se lee en el móvil. Para pararlo: `docker stop safeeat-photo-ai-1`.
 - **Aviso de actualización dentro de la app de Android:** necesita la release pública `v2.1.0` en GitHub y cambiar `releases/latest.json`.
 
 ## Foto de ingredientes con ChatGPT
