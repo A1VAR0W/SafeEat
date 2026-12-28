@@ -82,7 +82,20 @@ pub fn parse_reading(answer: &str) -> Result<Reading> {
     checked(serde_json::from_str(answer.trim()).context("not the schema")?)
 }
 
+/// Many logos have no space («SINGLUTEN»), and are copied as they are printed.
+fn spaced_claim(text: &str) -> String {
+    text.replace("SINGLUTEN", "SIN GLUTEN")
+        .replace("SinGluten", "Sin Gluten")
+        .replace("Singluten", "Sin gluten")
+        .replace("singluten", "sin gluten")
+}
+
 pub(crate) fn checked(raw: Reading) -> Result<Reading> {
+    let raw = Reading {
+        text: spaced_claim(&raw.text),
+        gluten_words: raw.gluten_words.iter().map(|w| spaced_claim(w)).collect(),
+        ..raw
+    };
     let text = raw.text.trim().to_string();
     ensure!(text.chars().count() <= MAX_TEXT, "text too long");
     ensure!(
@@ -411,6 +424,12 @@ mod tests {
         };
         assert!(words("Garbanzos, sal. SIN GLUTEN.", &["GLUTEN"]).is_empty());
         assert!(words("Garbanzos, sal. Sin gluten", &["Sin gluten"]).is_empty());
+        // As the logo of some bags is printed, and copied.
+        for word in ["GLUTEN", "SINGLUTEN"] {
+            assert!(words("SINGLUTEN", &[word]).is_empty(), "{word}");
+        }
+        let logo = parse_reading(&answer(true, false, "SINGLUTEN")).unwrap();
+        assert_eq!(logo.text, "SIN GLUTEN");
         // A word in an alphabet the rules cannot read is never thrown away.
         assert_eq!(
             words("Arroz, пшеница. Sin gluten.", &["пшеница"]),
