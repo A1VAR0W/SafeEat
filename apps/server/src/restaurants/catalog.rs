@@ -205,15 +205,21 @@ pub enum GlutenMode {
 }
 
 fn gluten_filter(mode: GlutenMode) -> String {
+    // Lists that do not depend on the place, so PostgreSQL builds each one once instead of
+    // reading the reports again for each of the 150,000 places.
     let reported = |supports: &str| {
-        format!("EXISTS(SELECT 1 FROM restaurant_gluten_reports r WHERE r.revoked_at IS NULL AND (r.restaurant_id=restaurant_catalog.id OR r.chain_key=restaurant_catalog.chain_key OR r.chain_key='name:'||restaurant_catalog.search_name) AND r.support IN ({supports}) AND NOT r.felt_ill)")
+        let list = |column: &str| {
+            format!("(SELECT r.{column} FROM restaurant_gluten_reports r WHERE r.{column} IS NOT NULL AND r.revoked_at IS NULL AND r.support IN ({supports}) AND NOT r.felt_ill)")
+        };
+        let (places, chains) = (list("restaurant_id"), list("chain_key"));
+        format!("(restaurant_catalog.id IN {places} OR restaurant_catalog.chain_key IN {chains} OR 'name:'||restaurant_catalog.search_name IN {chains})")
     };
     match mode {
         GlutenMode::Any => String::new(),
         // A page never makes a place "100 %": only someone who was there.
         GlutenMode::Dedicated => format!("AND {}", reported("'DEDICATED_GLUTEN_FREE'")),
         GlutenMode::Options => format!(
-            "AND (EXISTS(SELECT 1 FROM restaurant_web_sources w WHERE w.restaurant_id=restaurant_catalog.id) OR {})",
+            "AND (restaurant_catalog.id IN (SELECT w.restaurant_id FROM restaurant_web_sources w) OR {})",
             reported("'DEDICATED_GLUTEN_FREE','GLUTEN_FREE_OPTIONS'")
         ),
     }
