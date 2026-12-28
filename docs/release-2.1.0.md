@@ -9,10 +9,10 @@
 - **Copias de lo anterior:** `*.bak-2.0.5-20261228` junto a cada fichero; nginx en `safeeat-funnel.conf.before-210`; base de datos en `backups/postgres/safeeat-20261228T132957Z.dump`.
 - **Tareas del servidor:** `safeeat-restaurants.timer` (domingos) y `safeeat-gluten-free.timer` (día 1 de cada mes).
 - **Datos:** 1.876 locales con una página que habla de opciones sin gluten.
+- **Foto con ChatGPT:** encendida el 28-12-2026 (`labelReader: true`), con la sesión del propietario en el volumen `safeeat_codex-login`. Para apagarla: quitar `AI_PHOTO_URL` del `.env` de producción y volver a desplegar. Volver a ejecutar `codex login` borra la sesión anterior aunque no se termine.
 
 ## Pendiente del propietario
 
-- **Foto con ChatGPT:** el contenedor `safeeat-photo-ai-1` está en marcha pero sin sesión. Tres pasos: `docker exec -it safeeat-photo-ai-1 codex login --device-auth`; añadir `AI_PHOTO_URL=http://photo-ai:8090` al `.env` de producción; y volver a desplegar, porque la API solo lee esa línea al crearse. Hasta entonces la foto se lee en el móvil. Para pararlo: `docker stop safeeat-photo-ai-1`.
 - **Aviso de actualización dentro de la app de Android:** necesita la release pública `v2.1.0` en GitHub y cambiar `releases/latest.json`.
 
 ## Foto de ingredientes con ChatGPT
