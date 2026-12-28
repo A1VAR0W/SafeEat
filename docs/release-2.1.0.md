@@ -1,0 +1,74 @@
+# SafeEat 2.1.0 (preparada, sin publicar)
+
+Estado a 28 de diciembre de 2026: el código está hecho y probado en local. Versión 2.1.0 del servidor y de la app, todavía sin desplegar.
+
+## Foto de ingredientes con ChatGPT
+
+- La foto la lee ChatGPT con la sesión iniciada en el servidor (la de quien hace las fotos: OpenAI no permite que otra persona use la cuenta), a través del programa oficial Codex CLI. No usa ninguna API de pago ni automatiza la página web de ChatGPT. Cada foto es una sesión nueva que no se guarda en el servidor (`codex exec --ephemeral`).
+- Solo la ven las cuentas de confianza. Se puede apagar en la misma pantalla con «Leer con ChatGPT».
+- ChatGPT solo copia el texto. El veredicto lo dan las reglas de SafeEat: puede avisar al momento («Contiene gluten»), pero no da nada por bueno hasta que se compara el texto con la etiqueta.
+- Usa el modelo pequeño de la cuenta (`gpt-6-luna`), que gasta menos cupo (`MODEL` en `label_reader.rs`).
+- Si ChatGPT no responde o el plan ha llegado a su límite, la foto se lee en el móvil, como hasta ahora.
+
+- Si la foto viene de un código escaneado y ella ha comparado el texto, el producto se guarda con su código, su texto y su foto. El siguiente escaneo responde desde la base de datos, sin foto y sin ChatGPT. Lo guardado puede avisar de gluten, pero nunca sale como «sin gluten» confirmado: para eso está su propio veredicto.
+
+## Reseñas de restaurantes
+
+- Tres preguntas opcionales: freidora aparte, cocina o utensilios separados y si el personal sabía del tema. Con una contestada no hace falta escribir nada.
+- «Me sentó mal»: quita la recomendación del sitio (pasa a «Sin datos», nunca sigue como opción sin gluten) y sale un aviso en su ficha, sin decir quién lo escribió. Una freidora o cocina compartida también sale como aviso. Las versiones anteriores de la app ven los avisos en «¿En qué se basa?».
+- «He comido aquí» abre el formulario con lo que ya hubiera contestado esa persona, para no perderlo al guardar otra vez.
+- Migración 020 (solo añade columnas).
+
+## Tarjeta, invitación y productos
+
+- «Tarjeta para el restaurante»: explica la celiaquía y qué pedir a la cocina en español, inglés, francés, italiano, alemán, portugués y catalán. Va dentro de la app y funciona sin conexión.
+- «Invitar a otra persona celíaca» comparte la página de descargas. El enlace no dice quién invita.
+- «Buscar parecidos sin gluten» en la ficha de un producto que no lo sea: busca el mismo tipo de producto entre los que declaran ser sin gluten.
+- Aviso al abrir la app, en Guardados y en la ficha cuando cambian los ingredientes o el resultado de un producto guardado. El servidor vuelve a pedir los guardados que llevan más de 7 días sin actualizar (5 por visita). No hay notificaciones con la app cerrada.
+- Corregido: la app se bloqueaba si las listas de Guardados llegaban antes que sus productos.
+
+## Mapa sin conexión
+
+- El botón de descarga del mapa guarda la zona que se ve (calles y hasta 2.500 restaurantes, unos 20 MB en el centro de Madrid). Solo una zona a la vez; si es demasiado grande pide acercarse.
+- Sin conexión se ve esa zona con su fecha. Los sitios con opciones sin gluten de toda España se guardan solos. La ficha completa de un restaurante necesita conexión.
+
+## iPhone sin Mac
+
+- `scripts/build-ios.ps1` compila la IPA en Windows con Docker y xtool.
+
+## Mapa
+
+- Sin burbujas ni números: cada sitio sale con su icono y su nombre cuando cabe, primero los más conocidos, y al acercarse aparecen los demás.
+- Colores claros al estilo de los mapas actuales, modo oscuro, nombres en español y punto azul en tu posición.
+- Los sitios con opciones sin gluten son pines azules y se ven desde cualquier distancia (`GET /restaurants/gluten-free`).
+- Búsqueda y filtros arriba; la lista queda recogida abajo.
+- En zonas con muchos locales, el servidor reparte los más conocidos por toda la zona (`spread=true`) y la app pide el resto al acercarse.
+
+## Restaurantes sin gluten
+
+- La etiqueta «sin gluten» de OpenStreetMap ya no cuenta: solo se usan nombre, dirección y posición.
+- Fuentes nuevas, siempre con enlace en la ficha: la web del propio local y páginas de celíacos, asociaciones y blogs (`find-gluten-free`, tabla `restaurant_web_sources`, migración 019). Ninguna hace que un sitio salga como «100 % sin gluten».
+- Los sitios recomendados por celíacos en una de esas páginas, o en una reseña de SafeEat, salen en «Con opciones sin gluten» con la etiqueta «Según una reseña».
+- No cuentan una cerveza o una salsa de soja sin gluten: con eso no se come.
+- Si la web de una cadena dice que solo algunos de sus locales tienen opciones («Locales gluten free», «Tiendas para celíacos»), no se marca ninguno.
+- Goiko y Grosso Napoletano tienen locales sin gluten y otros que no lo son. Los suyos están en una lista hecha a mano (`gluten_free_branches.rs`: 2 Goiko Gluten Free y 17 Grosso «Senza Glutine», cada uno con su página). Los demás locales de esas cadenas no salen por la web de la cadena. La lista hay que revisarla cuando abran o cierren alguno; si su página desaparece, el local deja de contar a los 100 días.
+- Se entienden también el catalán, el gallego y el euskera («sense gluten», «sen glute», «glutenik gabe»).
+- Zonas: Comunidad de Madrid, Extremadura y Córdoba completas; en el resto de España, solo las webs de los locales.
+- Tarea mensual: `safeeat-gluten-free.timer`.
+- Los filtros cambian los pines al instante y, si no hay ninguno a la vista, el mapa va a los más cercanos.
+
+## Google Maps
+
+- No se copian sus datos (sus condiciones lo prohíben) ni se usa su API, que pide una tarjeta.
+- La ficha abre la ruta y la página del sitio en Google Maps. Al escribir una reseña, «Lo pone en Google Maps» rellena la nota.
+
+## Enlaces
+
+- Los enlaces a otras webs y a Google Maps se abren fuera de la app: antes, en Android, la página ocupaba el sitio de SafeEat sin forma de volver.
+- Con MindGarden activo en el mismo móvil, el navegador por defecto tiene que ser Chrome: MindGarden cierra los demás.
+
+## Antes de desplegar
+
+- Instalar `nginx-funnel.conf`: el actual rechaza con un 413 cualquier foto de más de 32 kB.
+- Activar ChatGPT en el servidor: ver «Label photos with ChatGPT» en `infrastructure/production/README.md`.
+- Tras la migración 019, lanzar a mano `find-gluten-free madrid extremadura cordoba spain` y activar `safeeat-gluten-free.timer`: hasta entonces no hay sitios con opciones sin gluten.

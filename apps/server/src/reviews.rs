@@ -71,6 +71,10 @@ struct Row {
     confirmations: i64,
     inherited: bool,
     scope: Option<String>,
+    separate_fryer: Option<bool>,
+    separate_kitchen: Option<bool>,
+    staff_aware: Option<bool>,
+    felt_ill: bool,
 }
 
 pub async fn list(
@@ -82,18 +86,22 @@ pub async fn list(
 ) -> ApiResult<Json<Items<CommunityReview>>> {
     let restaurant = kind == Kind::Restaurants;
     let user_param = if restaurant { "$3" } else { "$2" };
-    let scope_column = if restaurant { "r.scope" } else { "NULL::text" };
+    let own_columns = if restaurant {
+        "r.scope,r.separate_fryer,r.separate_kitchen,r.staff_aware,r.felt_ill"
+    } else {
+        "NULL::text AS scope,NULL::boolean AS separate_fryer,NULL::boolean AS separate_kitchen,NULL::boolean AS staff_aware,false AS felt_ill"
+    };
     let sql = format!(
         "SELECT r.id::text AS id,r.revision::text AS revision,COALESCE(r.user_id={user_param}::uuid,false) AS own,
          COALESCE(bool_or(c.user_id={user_param}::uuid),false) AS confirmed_by_me,r.note,r.{status} AS status,
          {updated} AS updated_at,
          {verified} AS verified_at,
          CASE WHEN a.authorized_at IS NOT NULL THEN 'authorized' WHEN min(c.confirmed_at) IS NOT NULL THEN 'manual' END AS verification_method,
-         count(c.user_id)::bigint AS confirmations,(r.{resource}<>$1) AS inherited,{scope_column} AS scope
+         count(c.user_id)::bigint AS confirmations,(r.{resource}<>$1) AS inherited,{own_columns}
          FROM {table} r LEFT JOIN review_confirmations c ON c.report_id=r.id AND c.revision=r.revision AND c.kind='{kind}'
          LEFT JOIN (SELECT user_id,max(assigned_at) AS authorized_at FROM user_roles WHERE role_code='authorized_celiac' GROUP BY user_id) a ON a.user_id=r.user_id
          WHERE {scope} AND r.revoked_at IS NULL
-         GROUP BY r.id,r.revision,r.user_id,r.note,r.{status},r.updated_at,r.{resource},a.authorized_at{group_scope}
+         GROUP BY r.id,r.revision,r.user_id,r.note,r.{status},r.updated_at,r.{resource},a.authorized_at{group_own}
          ORDER BY r.updated_at DESC LIMIT 100",
         status = kind.status(),
         resource = kind.resource(),
@@ -102,7 +110,7 @@ pub async fn list(
         scope = kind.scope(),
         updated = sql_iso("r.updated_at"),
         verified = sql_iso("COALESCE(min(c.confirmed_at),CASE WHEN a.authorized_at IS NOT NULL THEN GREATEST(r.updated_at,a.authorized_at) END)"),
-        group_scope = if restaurant { ",r.scope" } else { "" },
+        group_own = if restaurant { format!(",{own_columns}") } else { String::new() },
     );
     let mut query = sqlx::query_as::<_, Row>(&sql).bind(id);
     if restaurant {
@@ -125,6 +133,10 @@ pub async fn list(
                 confirmations: r.confirmations,
                 inherited: r.inherited,
                 scope: r.scope,
+                separate_fryer: r.separate_fryer,
+                separate_kitchen: r.separate_kitchen,
+                staff_aware: r.staff_aware,
+                felt_ill: r.felt_ill,
             })
             .collect(),
     }))

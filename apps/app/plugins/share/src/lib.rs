@@ -1,7 +1,7 @@
-//! System share sheet for SafeEat links.
+//! System share sheet for SafeEat links, and links that leave the app.
 //!
-//! - Android: `Intent.ACTION_SEND` through the system chooser.
-//! - iOS: `UIActivityViewController`.
+//! - Android: `Intent.ACTION_SEND` through the system chooser; `Intent.ACTION_VIEW`.
+//! - iOS: `UIActivityViewController`; `UIApplication.open`.
 //! - Desktop (development only): not available; the app shows the link instead.
 
 use serde::Serialize;
@@ -15,6 +15,11 @@ tauri::ios_plugin_binding!(init_plugin_safeeat_share);
 struct ShareArgs<'a> {
     text: &'a str,
     title: &'a str,
+}
+
+#[derive(Serialize)]
+struct OpenArgs<'a> {
+    url: &'a str,
 }
 
 pub struct Share<R: Runtime> {
@@ -36,6 +41,21 @@ impl<R: Runtime> Share<R> {
         #[cfg(not(mobile))]
         {
             let _ = ShareArgs { text, title };
+            false
+        }
+    }
+
+    /// Opens a web address in its app or in the browser. Returns whether it could.
+    pub fn open(&self, url: &str) -> bool {
+        #[cfg(mobile)]
+        {
+            self.handle
+                .run_mobile_plugin::<serde::de::IgnoredAny>("open", OpenArgs { url })
+                .is_ok()
+        }
+        #[cfg(not(mobile))]
+        {
+            let _ = OpenArgs { url };
             false
         }
     }

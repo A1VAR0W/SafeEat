@@ -8,6 +8,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use crate::api::{self, Failure};
+use crate::changes::Seen;
 use crate::icons;
 use crate::nav::{use_nav, use_session, Route};
 use crate::screens::restaurants::support_tone;
@@ -142,10 +143,14 @@ fn ProductShelf(shelf: Shelf) -> impl IntoView {
     let list_name = StoredValue::new(list_name);
     let cursor = RwSignal::new(None::<String>);
     let more_busy = RwSignal::new(false);
+    // How the products looked the last time she saw them.
+    let seen = StoredValue::new(None::<Seen>);
     let shelf = StoredValue::new(shelf);
     let load = move |next: Option<String>| {
         spawn_local(async move {
-            let Some(shelf) = shelf.try_get_value() else {
+            // Read before waiting: this list may be gone when the answer arrives.
+            let (Some(shelf), Some(list_name)) = (shelf.try_get_value(), list_name.try_get_value())
+            else {
                 return;
             };
             let result: Result<(Vec<Product>, Option<String>), Failure> = match shelf {
@@ -190,7 +195,12 @@ fn ProductShelf(shelf: Shelf) -> impl IntoView {
             match result {
                 Ok((items, next_cursor)) => {
                     if let (None, Some(user)) = (&next, &user) {
-                        crate::offline::save(user, &list_name.get_value(), &items);
+                        crate::offline::save(user, &list_name, &items);
+                    }
+                    if let Some(user) = &user {
+                        let mut now = Seen::load(user);
+                        seen.try_set_value(Some(now.clone()));
+                        now.watch(&items);
                     }
                     copy_of.try_set(None);
                     cursor.try_set(next_cursor);
@@ -208,7 +218,7 @@ fn ProductShelf(shelf: Shelf) -> impl IntoView {
                     let copy = (e.status == 0 && next.is_none())
                         .then_some(user)
                         .flatten()
-                        .and_then(|u| crate::offline::load(&u, &list_name.get_value()));
+                        .and_then(|u| crate::offline::load(&u, &list_name));
                     match copy {
                         Some(c) => {
                             copy_of.try_set(Some(c.saved_at));
@@ -261,7 +271,15 @@ fn ProductShelf(shelf: Shelf) -> impl IntoView {
             Some(Err(e)) => view! { <ErrorBox message=e.message retry=Callback::new(move |_| load(None)) /> }.into_any(),
             Some(Ok(list)) if list.is_empty() => view! { <Empty title=empty_title text=empty_text /> }.into_any(),
             Some(Ok(list)) => view! {
-                <ul class="list">{list.into_iter().map(|p| view! { <li><ProductRow product=p /></li> }).collect_view()}</ul>
+                <ul class="list">{list.into_iter().map(|p| {
+                    let change = seen.with_value(|s| s.as_ref().and_then(|s| s.change(&p)));
+                    view! {
+                        <li>
+                            <ProductRow product=p />
+                            {change.map(|text| view! { <p class="badge tone-caution row-change"><Icon svg=icons::ALERT />{text}</p> })}
+                        </li>
+                    }
+                }).collect_view()}</ul>
             }.into_any(),
         }}
         {move || cursor.get().map(|c| view! {

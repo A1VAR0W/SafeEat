@@ -194,12 +194,79 @@ const sol = await call('GET', '/restaurants/osm_n_3', { token: N });
 const callao = await call('GET', '/restaurants/osm_n_1', { token: N });
 check('local overrides chain', sol.json.glutenSupport === 'NO_GLUTEN_FREE_OPTIONS', sol.json);
 check('chain applies to sibling', callao.json.glutenSupport === 'GLUTEN_FREE_OPTIONS', callao.json);
+// The map's "every place with options": reports count, and a local "no" beats its chain.
+const favourable = await call('GET', '/restaurants/gluten-free');
+const favourableIds = (favourable.json.items ?? []).map((p) => p.id);
+check(
+  'gluten-free map places',
+  favourable.status === 200 &&
+    favourableIds.includes('osm_n_2') &&
+    !favourableIds.includes('osm_n_3') &&
+    favourable.json.items.every((p) => p.kind && Number.isInteger(p.rank)),
+  favourable,
+);
+// A quick review: answers instead of a text. Feeling ill withdraws the recommendation.
+const quick = (body) =>
+  call('POST', '/restaurants/osm_n_1/gluten-report', {
+    token: N,
+    body: { support: 'GLUTEN_FREE_OPTIONS', scope: 'local', ...body },
+  });
+const answered = await quick({ separateFryer: false, staffAware: true });
+check(
+  'quick review',
+  answered.status === 200 &&
+    answered.json.glutenSupport === 'GLUTEN_FREE_OPTIONS' &&
+    answered.json.glutenReports.shared === 1,
+  answered,
+);
+const ill = await quick({ feltIll: true });
+check(
+  'felt ill → no longer recommended',
+  ill.json.glutenSupport === 'UNKNOWN' &&
+    ill.json.glutenReports.ill === 1 &&
+    // The other review there, not this one.
+    ill.json.glutenReports.options === 1 &&
+    ill.json.evidence.some((e) => e.text.includes('sentó mal')),
+  ill,
+);
+// An older app edits the review without the answers: they stay.
+const oldApp = await quick({ note: 'Volvimos y tienen pan sin gluten' });
+check(
+  'older app keeps the answers',
+  oldApp.json.glutenSupport === 'UNKNOWN' && oldApp.json.glutenReports.shared === 1,
+  oldApp,
+);
+const withAnswers = await call('GET', '/restaurants/osm_n_1/reviews', { token: N });
+const mine = (withAnswers.json.items ?? []).find((r) => r.own);
+check(
+  'answers in the review list',
+  mine?.feltIll === true && mine.separateFryer === false && mine.staffAware === true,
+  withAnswers,
+);
+// A place that only a page knows (not on the map's own data) opens like any other.
+sql(
+  "INSERT INTO restaurant_catalog(id,region,name,category,location) SELECT 'web_0123456789abcdef','web','Bar de Prueba','restaurant',location FROM restaurant_catalog WHERE id='osm_n_1'",
+);
+const webPlace = await call('GET', '/restaurants/web_0123456789abcdef');
+check('a place added from a page opens', webPlace.json.name === 'Bar de Prueba', webPlace);
+sql("DELETE FROM restaurant_catalog WHERE id='web_0123456789abcdef'");
+const illPlaces = await call('GET', '/restaurants/gluten-free');
+check('ill place off the map list', !illPlaces.json.items.some((p) => p.id === 'osm_n_1'));
+const well = await quick({ feltIll: false, separateFryer: null, note: 'Era por otra cosa' });
+check(
+  'the answers can be withdrawn',
+  well.json.glutenSupport === 'GLUTEN_FREE_OPTIONS' && !well.json.glutenReports.shared,
+  well,
+);
 const rating = await call('PUT', '/restaurants/osm_n_1/rating', { token: N, body: { stars: 4 } });
 check('rating put', rating.status === 200, rating);
 const reviews = await call('GET', '/restaurants/osm_n_1/reviews', { token: N });
 check('restaurant reviews', reviews.status === 200 && Array.isArray(reviews.json.items), reviews);
 
 // Products
+// 8×8 white JPEG.
+const TINY_JPEG =
+  '/9j/2wBDABsSFBcUERsXFhceHBsgKEIrKCUlKFE6PTBCYFVlZF9VXVtqeJmBanGQc1tdhbWGkJ6jq62rZ4C8ybqmx5moq6T/2wBDARweHigjKE4rK06kbl1upKSkpKSkpKSkpKSkpKSkpKSkpKSkpKSkpKSkpKSkpKSkpKSkpKSkpKSkpKSkpKSkpKT/wAARCAAIAAgDASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAb/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/8QAFAEBAAAAAAAAAAAAAAAAAAAAAP/EABQRAQAAAAAAAAAAAAAAAAAAAAD/2gAMAwEAAhEDEQA/AKYAH//Z';
 const analyzed = await call('POST', '/products/analyze-text', {
   token: N,
   body: { name: 'Galletas', text: 'Harina de trigo, azúcar', reviewed: true },
@@ -227,6 +294,44 @@ if (unchecked.status === 201) {
   const otherLabel = await call('GET', `/products/${unchecked.json.id}`, { token: T });
   check('label private to its owner (404 for others)', otherLabel.status === 404, otherLabel);
 }
+// A checked label stored under its barcode: the next scan has it, with no photo and no AI.
+const storedCode = '29999999999994';
+const stored = await call('POST', `/products/${storedCode}/ingredients-photo`, {
+  token: N,
+  body: {
+    name: 'Galletas de la prueba',
+    ingredients: 'Sin gluten. Harina de arroz, azúcar.',
+    imageBase64: TINY_JPEG,
+  },
+});
+check('checked label stored by barcode', stored.status === 201, stored);
+const scanned = await call('GET', `/products/barcode/${storedCode}`);
+check(
+  'the next scan answers from the stored label, never as verified gluten free',
+  scanned.status === 200 &&
+    scanned.json.name === 'Galletas de la prueba' &&
+    scanned.json.ingredients.includes('Harina de arroz') &&
+    scanned.json.assessment.status === 'UNKNOWN',
+  scanned,
+);
+// Marked as checked by the app, but with a part nobody could read.
+const withGap = await call('POST', '/products/analyze-text', {
+  token: N,
+  body: { text: 'Sin gluten. Arroz, [ilegible], sal.', reviewed: true },
+});
+check(
+  'a label with unread parts is never favourable',
+  withGap.status === 201 && withGap.json.assessment.status === 'UNKNOWN',
+  withGap.json?.assessment,
+);
+// Reading with ChatGPT: trusted accounts only; 503 where it is not set up.
+const labelPhoto = { imageBase64: '/9j/' + 'A'.repeat(200) };
+const readAnon = await call('POST', '/products/read-label', { body: labelPhoto });
+check('read-label needs a session', readAnon.status === 401, readAnon);
+const readUser = await call('POST', '/products/read-label', { token: N, body: labelPhoto });
+check('read-label needs a trusted account', readUser.status === 403, readUser);
+const readTrusted = await call('POST', '/products/read-label', { token: T, body: labelPhoto });
+check('read-label rejects a broken photo', [400, 503].includes(readTrusted.status), readTrusted);
 const photo = await call('POST', '/products/analyze-photo', {
   token: N,
   body: { imageBase64: '/9j/' + 'A'.repeat(200) },

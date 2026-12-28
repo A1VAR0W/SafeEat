@@ -4,6 +4,7 @@
 use leptos::ev;
 use leptos::prelude::*;
 use safeeat_contracts::User;
+use wasm_bindgen::JsCast;
 
 use crate::icons;
 use crate::screens;
@@ -26,8 +27,12 @@ pub enum Route {
     Profile,
     /// Configuración → Cuenta → Opciones avanzadas (account deletion).
     AccountAdvanced,
-    /// Photo of an ingredient list, read on the phone (no barcode or no data).
-    LabelPhoto,
+    /// Photo of an ingredient list; with the barcode it came from, if she scanned one.
+    LabelPhoto(Option<String>),
+    /// Similar products that declare to be gluten free (what kind of product).
+    Alternatives(String),
+    /// What coeliac disease means for a kitchen, to show at the restaurant.
+    WaiterCard,
     /// Administration panel (the server checks the role on every call).
     Admin,
 }
@@ -127,12 +132,42 @@ pub struct Session(pub RwSignal<Option<User>>);
 #[derive(Clone, Copy)]
 pub struct MapCenter(pub StoredValue<Option<(f64, f64)>>);
 
+/// The map screen's answer to a review saved in a place's page (set while it exists).
+#[derive(Clone, Copy)]
+pub struct PlaceChanged(pub StoredValue<Option<Callback<safeeat_contracts::Restaurant>>>);
+
 pub fn use_nav() -> Nav {
     expect_context::<Nav>()
 }
 
 pub fn use_session() -> Session {
     expect_context::<Session>()
+}
+
+/// A link to another site opened inside the app would take its place, with no way back.
+fn open_links_outside() {
+    #[derive(serde::Serialize)]
+    struct Link {
+        url: String,
+    }
+    let handle = window_event_listener(ev::click, move |event| {
+        let Some(url) = event
+            .target()
+            .and_then(|t| t.dyn_into::<web_sys::Element>().ok())
+            .and_then(|e| e.closest("a[target=_blank]").ok().flatten())
+            .and_then(|a| a.dyn_into::<web_sys::HtmlAnchorElement>().ok())
+            .map(|a| a.href())
+        else {
+            return;
+        };
+        event.prevent_default();
+        leptos::task::spawn_local(async move {
+            if let Err(f) = crate::api::invoke::<()>("open_link", Link { url }).await {
+                web_sys::console::warn_1(&format!("link: {}", f.message).into());
+            }
+        });
+    });
+    on_cleanup(move || handle.remove());
 }
 
 #[component]
@@ -160,9 +195,12 @@ pub fn App() -> impl IntoView {
         }
     });
     provide_context(MapCenter(StoredValue::new(None)));
+    provide_context(PlaceChanged(StoredValue::new(None)));
+    crate::changes::provide_changes(session.0);
     crate::update::provide_updates();
     let scanning = Scanning(RwSignal::new(false), StoredValue::new(false));
     provide_context(scanning);
+    open_links_outside();
     // Back while scanning closes the camera instead of leaving the screen.
     let handle = window_event_listener(ev::popstate, move |_| {
         if scanning.0.get_untracked() {
@@ -197,8 +235,14 @@ pub fn App() -> impl IntoView {
                 view! { <screens::settings::AdvancedScreen /> }.into_any()
             }
             (_, Route::Admin) => view! { <screens::admin::AdminScreen /> }.into_any(),
-            (_, Route::LabelPhoto) => {
-                view! { <screens::label_photo::LabelPhotoScreen /> }.into_any()
+            (_, Route::LabelPhoto(barcode)) => {
+                view! { <screens::label_photo::LabelPhotoScreen barcode=barcode /> }.into_any()
+            }
+            (_, Route::Alternatives(kind)) => {
+                view! { <screens::alternatives::AlternativesScreen kind=kind /> }.into_any()
+            }
+            (_, Route::WaiterCard) => {
+                view! { <screens::waiter_card::WaiterCardScreen /> }.into_any()
             }
             (Tab::Scan, Route::Home) => view! { <screens::scan::ScanScreen /> }.into_any(),
             (Tab::Saved, Route::Home) => view! { <screens::saved::SavedScreen /> }.into_any(),

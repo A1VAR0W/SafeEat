@@ -18,10 +18,11 @@ use crate::state::AppState;
 
 pub const NAME_GROUP_RADIUS_M: f64 = 30_000.0;
 
-/// What users say, as in the TS API: contradictions are UNKNOWN.
+/// What users say, as in the TS API: contradictions are UNKNOWN, and so is a place
+/// others recommend when it made someone ill.
 pub fn support_from_users(counts: RestaurantReportCounts) -> GlutenSupport {
     let positive = counts.dedicated + counts.options;
-    if counts.no_options > 0 && positive > 0 {
+    if (counts.no_options > 0 || counts.ill > 0) && positive > 0 {
         GlutenSupport::Unknown
     } else if counts.no_options > 0 {
         GlutenSupport::NoGlutenFreeOptions
@@ -34,21 +35,22 @@ pub fn support_from_users(counts: RestaurantReportCounts) -> GlutenSupport {
     }
 }
 
-/// The label shown for a restaurant from its map tag and the users' reports.
+/// The label shown for a restaurant from what the web says and the users' reports.
 ///
-/// - Users who disagree among themselves, or with the map tag (one says there are no
+/// - Users who disagree among themselves, or with the web (one says there are no
 ///   options, the other says there are), make it UNKNOWN: contradictory information
-///   is never shown as an option.
-/// - Otherwise what users report replaces the tag (they were there more recently).
+///   is never shown as an option. Someone who got ill there weighs the same.
+/// - Otherwise what users report replaces it (they were there more recently).
 /// - The source says who stands behind the result; nothing here is an inspection.
 pub fn merged_support(
-    tag: GlutenSupport,
+    (tag, tag_source): (GlutenSupport, SupportSource),
     report: RestaurantReportCounts,
     trusted: bool,
 ) -> (GlutenSupport, SupportSource, bool) {
     let positive = report.dedicated + report.options;
     let from_users = support_from_users(report);
-    let conflict = (report.no_options > 0 && positive > 0)
+    let conflict = ((report.no_options > 0 || report.ill > 0) && positive > 0)
+        || (report.ill > 0 && tag.is_positive())
         || (tag == GlutenSupport::NoGlutenFreeOptions && positive > 0)
         || (tag != GlutenSupport::Unknown
             && tag != GlutenSupport::NoGlutenFreeOptions
@@ -57,12 +59,7 @@ pub fn merged_support(
         return (GlutenSupport::Unknown, SupportSource::Insufficient, true);
     }
     if from_users == GlutenSupport::Unknown {
-        let source = if tag == GlutenSupport::Unknown {
-            SupportSource::Insufficient
-        } else {
-            SupportSource::OpenStreetMap
-        };
-        return (tag, source, false);
+        return (tag, tag_source, false);
     }
     let source = if trusted {
         SupportSource::TrustedCommunity
@@ -149,11 +146,12 @@ pub async fn with_reports(state: &AppState, items: Vec<Restaurant>) -> ApiResult
         .collect();
     let lats: Vec<Option<f64>> = items.iter().map(|i| i.latitude).collect();
     let lngs: Vec<Option<f64>> = items.iter().map(|i| i.longitude).collect();
-    let rows = sqlx::query_as::<_, (String, i64, i64, i64, bool, bool)>(
+    let rows = sqlx::query_as::<_, (String, i64, i64, i64, i64, i64, i64, bool, bool)>(
         "WITH target AS (
            SELECT * FROM unnest($1::text[],$2::text[],$3::float8[],$4::float8[]) AS t(id,chain_key,lat,lng)
          ), relevant AS (
-           SELECT DISTINCT ON (target.id,r.user_id) target.id AS restaurant_id,r.support,(r.restaurant_id=target.id) AS local,
+           SELECT DISTINCT ON (target.id,r.user_id) target.id AS restaurant_id,r.support,r.felt_ill,
+             (r.separate_fryer IS FALSE OR r.separate_kitchen IS FALSE) AS shared,(r.restaurant_id=target.id) AS local,
              EXISTS(SELECT 1 FROM user_roles ur WHERE ur.user_id=r.user_id AND ur.role_code IN ('authorized_celiac','ADMIN')) AS trusted
            FROM target JOIN restaurant_gluten_reports r ON r.restaurant_id=target.id OR (
              r.chain_key=target.chain_key AND r.chain_key IS NOT NULL AND (
@@ -170,12 +168,16 @@ pub async fn with_reports(state: &AppState, items: Vec<Restaurant>) -> ApiResult
            SELECT x.*,bool_or(x.local) OVER (PARTITION BY x.restaurant_id) AS has_local FROM relevant x
          )
          SELECT restaurant_id,
-           count(*) FILTER (WHERE support='DEDICATED_GLUTEN_FREE'),
-           count(*) FILTER (WHERE support='GLUTEN_FREE_OPTIONS'),
+           count(*) FILTER (WHERE support='DEDICATED_GLUTEN_FREE' AND NOT felt_ill),
+           count(*) FILTER (WHERE support='GLUTEN_FREE_OPTIONS' AND NOT felt_ill),
            count(*) FILTER (WHERE support='NO_GLUTEN_FREE_OPTIONS'),
+           count(*) FILTER (WHERE felt_ill),
+           count(*) FILTER (WHERE shared),
+           count(*),
            bool_or(has_local),
            bool_or(trusted)
-         FROM scoped WHERE local OR NOT has_local GROUP BY restaurant_id",
+         -- Someone who got ill in the chain counts in a branch with its own reviews too.
+         FROM scoped WHERE local OR NOT has_local OR felt_ill GROUP BY restaurant_id",
     )
     .bind(&ids)
     .bind(&group_keys)
@@ -184,29 +186,41 @@ pub async fn with_reports(state: &AppState, items: Vec<Restaurant>) -> ApiResult
     .bind(NAME_GROUP_RADIUS_M)
     .fetch_all(&state.db)
     .await?;
-    let by_id: HashMap<String, (RestaurantReportCounts, bool, bool)> = rows
+    let by_id: HashMap<String, (RestaurantReportCounts, i64, bool, bool)> = rows
         .into_iter()
-        .map(|(id, dedicated, options, no_options, local, trusted)| {
-            (
-                id,
+        .map(
+            |(id, dedicated, options, no_options, ill, shared, total, local, trusted)| {
                 (
-                    RestaurantReportCounts {
-                        dedicated,
-                        options,
-                        no_options,
-                    },
-                    local,
-                    trusted,
-                ),
-            )
-        })
+                    id,
+                    (
+                        RestaurantReportCounts {
+                            dedicated,
+                            options,
+                            no_options,
+                            ill,
+                            shared,
+                        },
+                        total,
+                        local,
+                        trusted,
+                    ),
+                )
+            },
+        )
         .collect();
 
     Ok(items
         .into_iter()
         .map(|item| {
-            let Some((report, local, trusted)) = by_id.get(&item.id).copied() else { return item };
-            let (support, source, conflict) = merged_support(item.gluten_support, report, trusted);
+            let Some((report, total, local, trusted)) = by_id.get(&item.id).copied() else { return item };
+            let (support, source, conflict) = merged_support(
+                (
+                    item.gluten_support,
+                    item.support_source.unwrap_or(SupportSource::Insufficient),
+                ),
+                report,
+                trusted,
+            );
             let mut evidence = if item.gluten_support == GlutenSupport::Unknown { vec![] } else { item.evidence.clone() };
             evidence.push(Evidence {
                 source: "Usuarios de SafeEat".into(),
@@ -215,15 +229,22 @@ pub async fn with_reports(state: &AppState, items: Vec<Restaurant>) -> ApiResult
                     "Hay indicaciones contradictorias sobre las opciones sin gluten.".into()
                 } else {
                     format!(
-                        "{} usuario(s) han compartido su experiencia. Confirma el menú y la preparación.",
-                        report.dedicated + report.options + report.no_options
+                        "{total} usuario(s) han compartido su experiencia. Confirma el menú y la preparación."
                     )
                 },
                 url: None,
             });
+            // As texts too, so the apps that do not know the new counts also show them.
+            evidence.extend(report.warnings().into_iter().map(|text| Evidence {
+                source: "Usuarios de SafeEat".into(),
+                kind: EvidenceKind::Uncertainty,
+                text,
+                url: None,
+            }));
             Restaurant {
                 gluten_support: support,
                 support_source: Some(source),
+                comments: item.comments || report.dedicated + report.options > 0,
                 evidence,
                 gluten_reports: Some(report),
                 has_local_review: Some(local),
@@ -243,7 +264,37 @@ mod tests {
             dedicated,
             options,
             no_options,
+            ..Default::default()
         }
+    }
+
+    /// Nothing recommends a place that made someone ill, whoever else does.
+    #[test]
+    fn someone_who_got_ill_there_withdraws_the_recommendation() {
+        let ill = |counts: RestaurantReportCounts| RestaurantReportCounts { ill: 1, ..counts };
+        let doubt = (Unknown, SupportSource::Insufficient, true);
+        for tag in [Unknown, GlutenFreeOptions] {
+            assert_eq!(merged_support(said(tag), ill(counts(0, 3, 0)), true), doubt);
+        }
+        assert_eq!(
+            merged_support(said(GlutenFreeOptions), ill(counts(0, 0, 0)), false),
+            doubt
+        );
+        assert_eq!(support_from_users(ill(counts(2, 0, 0))), Unknown);
+        // "No options" is not softened by it.
+        assert_eq!(
+            merged_support(said(Unknown), ill(counts(0, 0, 1)), false).0,
+            NoGlutenFreeOptions
+        );
+    }
+
+    fn said(support: GlutenSupport) -> (GlutenSupport, SupportSource) {
+        let source = if support == Unknown {
+            SupportSource::Insufficient
+        } else {
+            SupportSource::Website
+        };
+        (support, source)
     }
 
     /// Regression (audit 5.2): contradictory opinions never show an option.
@@ -255,19 +306,21 @@ mod tests {
             NoGlutenFreeOptions,
             Unknown,
         ] {
-            let (support, source, conflict) = merged_support(tag, counts(1, 0, 1), false);
+            let (support, source, conflict) = merged_support(said(tag), counts(1, 0, 1), false);
             assert_eq!(
                 (support, source, conflict),
                 (Unknown, SupportSource::Insufficient, true),
                 "{tag:?}"
             );
         }
-        // The map says "no options", a user says "options": contradiction.
-        let (support, _, conflict) = merged_support(NoGlutenFreeOptions, counts(0, 2, 0), true);
+        // The web says "no options", a user says "options": contradiction.
+        let (support, _, conflict) =
+            merged_support(said(NoGlutenFreeOptions), counts(0, 2, 0), true);
         assert!(conflict);
         assert_eq!(support, Unknown);
-        // The map says "options", a user says "none": contradiction too.
-        let (support, _, conflict) = merged_support(GlutenFreeOptions, counts(0, 0, 1), false);
+        // The web says "options", a user says "none": contradiction too.
+        let (support, _, conflict) =
+            merged_support(said(GlutenFreeOptions), counts(0, 0, 1), false);
         assert!(conflict);
         assert_eq!(support, Unknown);
     }
@@ -275,24 +328,24 @@ mod tests {
     #[test]
     fn the_source_says_who_stands_behind_the_label() {
         assert_eq!(
-            merged_support(DedicatedGlutenFree, counts(0, 0, 0), false),
-            (DedicatedGlutenFree, SupportSource::OpenStreetMap, false)
+            merged_support(said(DedicatedGlutenFree), counts(0, 0, 0), false),
+            (DedicatedGlutenFree, SupportSource::Website, false)
         );
         assert_eq!(
-            merged_support(Unknown, counts(0, 0, 0), false),
+            merged_support(said(Unknown), counts(0, 0, 0), false),
             (Unknown, SupportSource::Insufficient, false)
         );
         assert_eq!(
-            merged_support(Unknown, counts(1, 0, 0), false),
+            merged_support(said(Unknown), counts(1, 0, 0), false),
             (DedicatedGlutenFree, SupportSource::Community, false)
         );
         assert_eq!(
-            merged_support(GlutenFreeOptions, counts(1, 1, 0), true),
+            merged_support(said(GlutenFreeOptions), counts(1, 1, 0), true),
             (GlutenFreeOptions, SupportSource::TrustedCommunity, false)
         );
         // Users who agree on "no options" are not a contradiction.
         assert_eq!(
-            merged_support(Unknown, counts(0, 0, 2), false),
+            merged_support(said(Unknown), counts(0, 0, 2), false),
             (NoGlutenFreeOptions, SupportSource::Community, false)
         );
     }
@@ -301,6 +354,8 @@ mod tests {
     fn no_source_reads_as_an_inspection() {
         for source in [
             SupportSource::OpenStreetMap,
+            SupportSource::Website,
+            SupportSource::Comments,
             SupportSource::Community,
             SupportSource::TrustedCommunity,
             SupportSource::Insufficient,

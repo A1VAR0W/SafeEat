@@ -103,8 +103,31 @@ services:
     cpus: 1.5
     pids_limit: 64
     logging: { driver: json-file, options: { max-size: '10m', max-file: '3' } }
+  photo-ai:
+    # Optional reading of label photos with a ChatGPT login (Codex CLI, no API
+    # key). Started by deploy-server.sh only when the env file sets
+    # AI_PHOTO_URL=http://photo-ai:8090. It handles untrusted photos: no env file, no
+    # secrets of SafeEat and no route to PostgreSQL; only the login volume is writable.
+    image: safeeat-photo-ai:${IMAGE_TAG:-local}
+    profiles: [photo]
+    build:
+      context: .
+      dockerfile: photo-ai.Dockerfile
+      args: { SERVER_IMAGE: 'safeeat-server:${IMAGE_TAG:-local}' }
+    volumes: ['codex-login:/codex-home']
+    networks: [egress]
+    restart: unless-stopped
+    read_only: true
+    tmpfs: ['/tmp:rw,noexec,nosuid,size=64m,uid=1000,gid=1000']
+    cap_drop: [ALL]
+    security_opt: ['no-new-privileges:true']
+    mem_limit: 512m
+    cpus: 1
+    pids_limit: 128
+    logging: { driver: json-file, options: { max-size: '10m', max-file: '3' } }
 networks:
   private: { internal: true }
   egress:
 volumes:
   postgres-data:
+  codex-login:

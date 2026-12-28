@@ -30,3 +30,6 @@ apps/app/ui/dist/
 
 # Build output of the app workspace
 apps/app/target/
+
+# Knowledge graph (rebuild with: graphify update .)
+graphify-out/

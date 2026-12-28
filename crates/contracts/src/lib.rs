@@ -509,12 +509,46 @@ pub struct RatingSummary {
     pub count: i64,
 }
 
+fn is_zero(n: &i64) -> bool {
+    *n == 0
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct RestaurantReportCounts {
     pub dedicated: i64,
     pub options: i64,
     pub no_options: i64,
+    /// People who say eating there made them ill (2.1.0+). Never counted as positive.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub ill: i64,
+    /// People who say the fryer or the kitchen is shared (2.1.0+).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub shared: i64,
+}
+
+impl RestaurantReportCounts {
+    /// What the people who ate there warn about, to show next to the answer.
+    pub fn warnings(self) -> Vec<String> {
+        let ill = match self.ill {
+            0 => None,
+            1 => Some("A 1 persona le sentó mal comer aquí, según su reseña.".into()),
+            n => Some(format!(
+                "A {n} personas les sentó mal comer aquí, según sus reseñas."
+            )),
+        };
+        let shared = match self.shared {
+            0 => None,
+            1 => Some("1 persona dice".to_string()),
+            n => Some(format!("{n} personas dicen")),
+        }
+        .map(|who| {
+            format!(
+                "{who} que comparten la freidora o la cocina: puede haber contaminación cruzada."
+            )
+        });
+        ill.into_iter().chain(shared).collect()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -557,6 +591,9 @@ pub struct Restaurant {
     /// Who stands behind `gluten_support`. None of these is an audit of the kitchen.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub support_source: Option<SupportSource>,
+    /// Coeliacs recommend it, on a public page or in SafeEat («Según una reseña», 2.1.0+).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub comments: bool,
     /// Kind of venue as tagged in OpenStreetMap (`restaurant`, `cafe`, `bar`, ...).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub category: Option<String>,
@@ -584,8 +621,13 @@ pub struct RestaurantPhoto {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Hash)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum SupportSource {
-    /// An OpenStreetMap tag (`diet:gluten_free`), added by a map contributor.
+    /// An OpenStreetMap tag (`diet:gluten_free`): servers up to 2.0.5 only. Few places had
+    /// it and nobody keeps it up to date, so it no longer counts.
     OpenStreetMap,
+    /// The venue's own website says so (2.1.0+).
+    Website,
+    /// Coeliacs, their associations or their blogs say so on a public page (2.1.0+).
+    Comments,
     /// SafeEat users' experiences.
     Community,
     /// At least one review by an account SafeEat trusts (authorized coeliac or admin).
@@ -603,6 +645,10 @@ impl SupportSource {
         match self {
             SupportSource::OpenStreetMap => {
                 "Según OpenStreetMap (dato de colaboradores del mapa, no del local)"
+            }
+            SupportSource::Website => "Según la web del propio local",
+            SupportSource::Comments => {
+                "Según celíacos, asociaciones o blogs de celíacos en internet"
             }
             SupportSource::Community => "Según experiencias de usuarios de SafeEat",
             SupportSource::TrustedCommunity => {
@@ -682,6 +728,15 @@ pub struct CommunityReview {
     /// "local" or "chain" (restaurants only).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scope: Option<String>,
+    /// What they checked (restaurants only, 2.1.0+). None: not answered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub separate_fryer: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub separate_kitchen: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub staff_aware: Option<bool>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub felt_ill: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -782,6 +837,23 @@ pub struct Meta {
     pub status: String,
     pub environment: String,
     pub version: String,
+    /// The server can read label photos with ChatGPT (2.1.0+).
+    #[serde(default, rename = "labelReader")]
+    pub label_reader: bool,
+}
+
+/// `POST /products/read-label`: what the model copied from a label photo, and the rules'
+/// answer on that copy (as unchecked OCR: it may warn, it never reassures).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LabelReading {
+    pub readable: bool,
+    /// The whole ingredient list was seen, without gaps.
+    pub complete: bool,
+    pub text: String,
+    /// Words of `text` the model takes for gluten sources: only ever a reason to look.
+    pub gluten_words: Vec<String>,
+    pub assessment: Assessment,
 }
 
 pub const RESTAURANT_DISCLAIMER: &str =
@@ -860,6 +932,23 @@ mod tests {
     }
 
     #[test]
+    fn only_who_warns_is_counted_in_the_warnings() {
+        let mut c = RestaurantReportCounts {
+            options: 3,
+            ..Default::default()
+        };
+        assert!(c.warnings().is_empty());
+        (c.ill, c.shared) = (2, 1);
+        assert_eq!(
+            c.warnings(),
+            [
+                "A 2 personas les sentó mal comer aquí, según sus reseñas.",
+                "1 persona dice que comparten la freidora o la cocina: puede haber contaminación cruzada."
+            ]
+        );
+    }
+
+    #[test]
     fn optional_fields_are_omitted() {
         let r = RestaurantReportCounts::default();
         assert_eq!(
@@ -888,6 +977,7 @@ mod tests {
             distance_m: None,
             has_local_review: None,
             support_source: None,
+            comments: false,
             category: None,
             cuisine: None,
             photo: None,

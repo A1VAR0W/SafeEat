@@ -17,6 +17,13 @@ if [[ "${SAFEEAT_SKIP_BUILD:-0}" != 1 ]]; then "${compose[@]}" build api; fi
 if grep -q '^AI_LOCAL_URL=' "$SAFEEAT_ENV_FILE"; then
   "${compose[@]}" --profile ai up -d --wait --wait-timeout 180 ai
 fi
+# Optional reading of label photos with ChatGPT (service photo-ai). Never stops a deploy:
+# without it the app reads the photo on the phone.
+if grep -q '^AI_PHOTO_URL=.' "$SAFEEAT_ENV_FILE"; then
+  "${compose[@]}" --profile photo build photo-ai &&
+    "${compose[@]}" --profile photo up -d --no-deps --wait --wait-timeout 60 photo-ai ||
+    echo 'WARNING: photo-ai did not start; label photos are read on the phone' >&2
+fi
 "${compose[@]}" up -d --wait --wait-timeout 120 api web
 "${compose[@]}" exec -T api safeeat-server healthcheck http://127.0.0.1:4000/ready
 "${compose[@]}" exec -T web sh -c 'exec safeeat-server healthcheck "http://127.0.0.1:3000${WEB_BASE_PATH:-}/health"'

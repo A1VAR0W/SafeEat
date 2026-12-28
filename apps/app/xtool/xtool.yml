@@ -1,0 +1,5 @@
+version: 1
+bundleID: com.a1var0w.safeeat
+product: SafeEat
+infoPath: Info.plist
+iconPath: AppIcon.png

@@ -1,11 +1,15 @@
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use safeeat_contracts::{AiOutcome, AiVerdict, InformationSource, Product, VerdictValue};
+use safeeat_contracts::{
+    AiOutcome, AiVerdict, GlutenStatus, InformationSource, Product, VerdictValue,
+};
 use serde_json::json;
 
 use crate::api::{self, Failure};
+use crate::changes::{Changed, Seen};
 use crate::icons;
 use crate::nav::{use_nav, use_session, Route};
+use crate::screens::alternatives::AlternativesButton;
 use crate::screens::community::{short_date, CommunityReviews, ProductReviewForm, ShareButton};
 use crate::ui::{ErrorBox, Header, Icon, Loading};
 use crate::verdict::{self, status_title, AiNote};
@@ -27,6 +31,9 @@ pub fn ProductScreen(id: String) -> impl IntoView {
     // Lives here because saving a review re-renders the whole detail.
     let review_saved = RwSignal::new(false);
     let part = RwSignal::new(Part::Analysis);
+    // What changed since she last saw this saved product (kept while the page is open).
+    let change = RwSignal::new(None::<&'static str>);
+    let changed = expect_context::<Changed>().0;
     let path = StoredValue::new(path_for(&id));
     let load = move || {
         spawn_local(async move {
@@ -37,6 +44,19 @@ pub fn ProductScreen(id: String) -> impl IntoView {
             let result = api::get::<Product>(&path).await;
             if let Ok(p) = &result {
                 crate::history::remember_product(p);
+                let user = session
+                    .0
+                    .try_with_untracked(|u| u.as_ref().map(|u| u.id.clone()))
+                    .flatten();
+                if let Some(user) = user {
+                    let mut seen = Seen::load(&user);
+                    // Her own verdict has its notice in its card.
+                    if p.my_verdict.is_none() && change.try_get_untracked() == Some(None) {
+                        change.try_set(seen.change(p));
+                    }
+                    seen.opened(p);
+                    changed.update(|c| c.retain(|x| x.id != p.id));
+                }
             }
             // Offline: her saved copy, if this product is in «Guardados».
             if let Err(e) = &result {
@@ -91,6 +111,14 @@ pub fn ProductScreen(id: String) -> impl IntoView {
                 </div>
             </div>
         })}
+        {move || change.get().map(|text| view! {
+            <div class="stack">
+                <div class="notice tone-caution" role="status">
+                    <Icon svg=icons::ALERT />
+                    <div class="notice-body"><p><strong>{text}</strong></p></div>
+                </div>
+            </div>
+        })}
         {move || match state.get() {
             None => view! { <Loading label="Buscando el producto…" /> }.into_any(),
             Some(Err(e)) if e.status == 404 => view! {
@@ -102,15 +130,30 @@ pub fn ProductScreen(id: String) -> impl IntoView {
                             <p>"Ni Open Food Facts ni la comunidad lo tienen todavía. Revisa la etiqueta del envase."</p>
                         </div>
                     </div>
-                    <button class="button" on:click=move |_| use_nav().push(Route::LabelPhoto)>
-                        <Icon svg=icons::CAMERA />
-                        "Leer los ingredientes con una foto"
-                    </button>
+                    <LabelPhotoButton barcode=barcode_of(&wanted.get_value()) />
                 </div>
             }.into_any(),
             Some(Err(e)) => view! { <div class="stack"><ErrorBox message=e.message retry=Callback::new(move |_| { state.set(None); load(); }) /></div> }.into_any(),
             Some(Ok(p)) => view! { <ProductDetail product=p state=state review_saved=review_saved part=part /> }.into_any(),
         }}
+    }
+}
+
+/// The barcode in a product address: scanned digits or an `off-…` id.
+fn barcode_of(id: &str) -> Option<String> {
+    let code = id.strip_prefix("off-").unwrap_or(id);
+    ((8..=14).contains(&code.len()) && code.bytes().all(|b| b.is_ascii_digit()))
+        .then(|| code.to_string())
+}
+
+#[component]
+fn LabelPhotoButton(barcode: Option<String>) -> impl IntoView {
+    let nav = use_nav();
+    view! {
+        <button class="button" on:click=move |_| nav.push(Route::LabelPhoto(barcode.clone()))>
+            <Icon svg=icons::CAMERA />
+            "Leer los ingredientes con una foto"
+        </button>
     }
 }
 
@@ -200,9 +243,9 @@ fn ProductDetail(
     view! {
         <article class="stack">
             <div class="product-hero">
-                <div class="hero-image">
-                    {p.image_url.clone().map(|src| view! { <img src=src alt="" decoding="async" /> })}
-                </div>
+                {p.image_url.clone().map(|src| view! {
+                    <div class="hero-image"><img src=src alt="" decoding="async" /></div>
+                })}
                 <div class="hero-text">
                     <h2 class="product-name">{p.name.clone()}</h2>
                     {p.brand.clone().map(|b| view! { <p class="muted">{b}</p> })}
@@ -243,6 +286,10 @@ fn ProductDetail(
                         </p>
                     </div>
                 </div>
+            })}
+
+            {(p.assessment.status != GlutenStatus::GlutenFree).then(|| view! {
+                <AlternativesButton name=p.name.clone() brand=p.brand.clone() />
             })}
 
             // 2. Her own verdict, one row.
@@ -312,6 +359,7 @@ fn AnalysisPart(product: Product) -> impl IntoView {
                 <ul class="reasons">
                     {reasons.into_iter().map(|r| view! { <li>{r}</li> }).collect_view()}
                 </ul>
+                {p.ingredients.is_none().then(|| view! { <LabelPhotoButton barcode=p.barcode.clone() /> })}
                 <p class="muted small">
                     "Evidencia: " <strong>{level}</strong> ". " {level_why}
                 </p>
@@ -398,7 +446,10 @@ fn Ingredients(product: Product) -> impl IntoView {
         <section class="card">
             <h3 class="card-title">"Ingredientes"</h3>
             {match translated {
-                None => view! { <p class="muted">"Sin lista de ingredientes. Revisa el envase."</p> }.into_any(),
+                None => view! {
+                    <p class="muted">"Sin lista de ingredientes. Revisa el envase."</p>
+                    <LabelPhotoButton barcode=product.barcode.clone() />
+                }.into_any(),
                 Some(text) => {
                     let text = StoredValue::new(text);
                     let original = StoredValue::new(original.unwrap_or_default());
@@ -714,5 +765,21 @@ fn CollectionPicker(id: String) -> impl IntoView {
                 {move || error.get().map(|m| view! { <ErrorBox message=m /> })}
             </details>
         </Show>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_scanned_product_has_a_barcode() {
+        assert_eq!(
+            barcode_of("8410000000019").as_deref(),
+            Some("8410000000019")
+        );
+        assert_eq!(barcode_of("off-20000011").as_deref(), Some("20000011"));
+        assert_eq!(barcode_of("5f0e2a7c-1111-4222-8333-944445555666"), None);
+        assert_eq!(barcode_of("1234567"), None);
     }
 }

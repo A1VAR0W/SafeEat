@@ -3,7 +3,9 @@
 
 pub mod catalog;
 pub mod details;
+mod gluten_free_branches;
 pub mod reports;
+pub mod web_sources;
 
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
@@ -20,7 +22,7 @@ use safeeat_contracts::{
     RestaurantSuggestion, SuggestionKind, SupportSource,
 };
 use safeeat_text_norm::search_key;
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
 use self::catalog::GlutenMode;
@@ -42,7 +44,9 @@ const RATING_LIMIT: Limit = per_hour("restaurant-rating", 30);
 const AREA_LIMIT: Limit = per_minute("restaurant-area", 40);
 /// Pins per area request (favourable places come first, so they are never cut).
 const AREA_MAX_PLACES: i64 = 2500;
-/// Largest area side in degrees (about 65 km): wider views show clusters already loaded.
+/// Every place with gluten-free options in one answer.
+const GLUTEN_FREE_MAX_PLACES: i64 = 5000;
+/// Largest area side in degrees (about 65 km): wider views show the places already loaded.
 const AREA_MAX_SPAN: f64 = 0.6;
 
 static CHAIN_KEY: Lazy<Regex> =
@@ -73,6 +77,7 @@ fn community(row: CommunityRow) -> Restaurant {
         phone: None,
         gluten_support: GlutenSupport::Unknown,
         support_source: Some(SupportSource::Insufficient),
+        comments: false,
         category: None,
         cuisine: None,
         photo: None,
@@ -97,7 +102,8 @@ fn community_fields() -> String {
     )
 }
 
-/// Restaurant by id: community (`se_`), catalog (`osm_`) or the live OSM provider.
+/// Restaurant by id: community (`se_`), catalog (`osm_`, or `web_` for the ones a page
+/// recommends and the map lacks) or the live OSM provider.
 pub async fn get_restaurant(state: &AppState, id: &str) -> ApiResult<Restaurant> {
     let item = if id.starts_with("se_") {
         sqlx::query_as::<_, CommunityRow>(&format!(
@@ -108,6 +114,8 @@ pub async fn get_restaurant(state: &AppState, id: &str) -> ApiResult<Restaurant>
         .fetch_optional(&state.db)
         .await?
         .map(community)
+    } else if id.starts_with("web_") {
+        catalog::get(state, id).await?
     } else if id.starts_with("osm_") {
         match catalog::get(state, id).await? {
             Some(item) => Some(item),
@@ -232,7 +240,8 @@ async fn search_restaurants(state: &AppState, params: SearchParams) -> ApiResult
             (true, Some((lat, lng))) => catalog::covers(state, lat, lng).await?,
             _ => false,
         };
-        if covered {
+        // Those providers know nothing of gluten.
+        if covered || params.mode != GlutenMode::Any {
             return Ok(vec![]);
         }
         state
@@ -241,7 +250,6 @@ async fn search_restaurants(state: &AppState, params: SearchParams) -> ApiResult
                 query: params.query.clone(),
                 latitude: params.location.map(|l| l.0),
                 longitude: params.location.map(|l| l.1),
-                gluten_free: params.mode != GlutenMode::Any,
             })
             .await
     };
@@ -371,6 +379,8 @@ async fn area(State(state): State<AppState>, QueryMap(query): QueryMap) -> ApiRe
     {
         return Err(ApiError::invalid_input());
     }
+    // 2.1.0+: a crowded area comes back thinned out evenly, not cut to its centre.
+    let spread = query.get("spread").map(String::as_str) == Some("true");
     // How much of the view the imported regions cover, not whether its centre does.
     let share = if catalog::ready(&state).await? {
         catalog::coverage(&state, (west, south, east, north)).await?
@@ -379,7 +389,7 @@ async fn area(State(state): State<AppState>, QueryMap(query): QueryMap) -> ApiRe
     };
     let covered = share >= catalog::COVERED_SHARE;
     let catalog_items = if share > 0.0 {
-        catalog::area(&state, (west, south, east, north), AREA_MAX_PLACES).await?
+        catalog::area(&state, (west, south, east, north), spread, AREA_MAX_PLACES).await?
     } else {
         vec![]
     };
@@ -398,8 +408,72 @@ async fn area(State(state): State<AppState>, QueryMap(query): QueryMap) -> ApiRe
     .map(community)
     .collect();
 
+    let items = pins(
+        &state,
+        catalog_items.into_iter().chain(community_items).collect(),
+    )
+    .await?;
+    Ok(Json(
+        // `coverage`: share of the view with catalog data (2.0.5+); below 0.95 the app
+        // says part of the view has no data, which is not "no restaurants".
+        json!({
+            "items": items,
+            "covered": covered,
+            "coverage": (share * 100.0).round() / 100.0,
+            "truncated": truncated,
+        }),
+    ))
+}
+
+/// Every place with gluten-free options, wherever it is (2.1.0+): the map shows them
+/// from any zoom, without asking for each area.
+async fn gluten_free(State(state): State<AppState>) -> ApiResult<Json<Value>> {
+    let places = catalog::gluten_free(&state, GLUTEN_FREE_MAX_PLACES).await?;
+    // Places added by people have no page: `pins` applies their reports.
+    let added: Vec<Restaurant> = sqlx::query_as::<_, CommunityRow>(&format!(
+        "SELECT {} FROM community_restaurants ORDER BY created_at DESC LIMIT 500",
+        community_fields()
+    ))
+    .fetch_all(&state.db)
+    .await?
+    .into_iter()
+    .map(community)
+    .collect();
+    let items: Vec<Value> = pins(&state, places.into_iter().chain(added).collect())
+        .await?
+        .into_iter()
+        // Contradictory reports turn a place into "unknown".
+        .filter(|pin| {
+            pin["support"]
+                .as_str()
+                .and_then(GlutenSupport::parse)
+                .is_some_and(GlutenSupport::is_positive)
+        })
+        .collect();
+    Ok(Json(json!({ "items": items })))
+}
+
+/// How much is known about a place: where there is no room for every name, the map shows
+/// the best-known ones first, as map apps do.
+fn prominence(r: &Restaurant) -> u8 {
+    [
+        r.website.is_some(),
+        r.phone.is_some(),
+        r.photo.is_some(),
+        r.cuisine.is_some(),
+        r.chain.is_some(),
+        !r.address.is_empty(),
+        r.category.as_deref() == Some("restaurant"),
+    ]
+    .into_iter()
+    .map(u8::from)
+    .sum()
+}
+
+/// Compact places for the map, with the community reports applied.
+async fn pins(state: &AppState, places: Vec<Restaurant>) -> ApiResult<Vec<Value>> {
     // Only places someone reported on (directly, through their chain or their name
-    // group) need the full report merge; the rest keep their OpenStreetMap tag.
+    // group) need the full report merge; the rest keep what the web says.
     let reported = sqlx::query_as::<_, (String, Option<String>)>(
         "SELECT DISTINCT restaurant_id,chain_key FROM restaurant_gluten_reports WHERE revoked_at IS NULL",
     )
@@ -413,13 +487,11 @@ async fn area(State(state): State<AppState>, QueryMap(query): QueryMap) -> ApiRe
             || item.chain.as_ref().is_some_and(|c| keys.contains(&c.key))
             || keys.contains(&format!("name:{}", search_key(&item.name)))
     };
-    let (merge, plain): (Vec<Restaurant>, Vec<Restaurant>) = catalog_items
-        .into_iter()
-        .chain(community_items)
-        .partition(|item| needs_reports(item));
-    let merged = reports::with_reports(&state, merge).await?;
+    let (merge, plain): (Vec<Restaurant>, Vec<Restaurant>) =
+        places.into_iter().partition(|item| needs_reports(item));
+    let merged = reports::with_reports(state, merge).await?;
 
-    let items: Vec<Value> = merged
+    Ok(merged
         .into_iter()
         .chain(plain)
         .filter_map(|r| {
@@ -429,19 +501,12 @@ async fn area(State(state): State<AppState>, QueryMap(query): QueryMap) -> ApiRe
                 "lat": (r.latitude? * 1e5).round() / 1e5,
                 "lng": (r.longitude? * 1e5).round() / 1e5,
                 "support": r.gluten_support.as_str(),
+                "comments": r.comments,
+                "kind": r.category,
+                "rank": prominence(&r),
             }))
         })
-        .collect();
-    Ok(Json(
-        // `coverage`: share of the view with catalog data (2.0.5+); below 0.95 the app
-        // says part of the view has no data, which is not "no restaurants".
-        json!({
-            "items": items,
-            "covered": covered,
-            "coverage": (share * 100.0).round() / 100.0,
-            "truncated": truncated,
-        }),
-    ))
+        .collect())
 }
 
 // ---------- suggestions ----------
@@ -588,11 +653,13 @@ async fn chain_verdicts(
     state: &AppState,
     keys: &[String],
 ) -> ApiResult<HashMap<String, RestaurantReportCounts>> {
-    let rows = sqlx::query_as::<_, (String, i64, i64, i64)>(
-        "WITH latest AS (SELECT DISTINCT ON (chain_key,user_id) chain_key,support FROM restaurant_gluten_reports
+    let rows = sqlx::query_as::<_, (String, i64, i64, i64, i64, i64)>(
+        "WITH latest AS (SELECT DISTINCT ON (chain_key,user_id) chain_key,support,felt_ill,
+             (separate_fryer IS FALSE OR separate_kitchen IS FALSE) AS shared FROM restaurant_gluten_reports
            WHERE chain_key=ANY($1) AND scope='chain' AND revoked_at IS NULL ORDER BY chain_key,user_id,updated_at DESC)
-         SELECT chain_key,count(*) FILTER (WHERE support='DEDICATED_GLUTEN_FREE'),
-           count(*) FILTER (WHERE support='GLUTEN_FREE_OPTIONS'),count(*) FILTER (WHERE support='NO_GLUTEN_FREE_OPTIONS')
+         SELECT chain_key,count(*) FILTER (WHERE support='DEDICATED_GLUTEN_FREE' AND NOT felt_ill),
+           count(*) FILTER (WHERE support='GLUTEN_FREE_OPTIONS' AND NOT felt_ill),count(*) FILTER (WHERE support='NO_GLUTEN_FREE_OPTIONS'),
+           count(*) FILTER (WHERE felt_ill),count(*) FILTER (WHERE shared)
          FROM latest GROUP BY chain_key",
     )
     .bind(keys)
@@ -600,13 +667,15 @@ async fn chain_verdicts(
     .await?;
     Ok(rows
         .into_iter()
-        .map(|(key, dedicated, options, no_options)| {
+        .map(|(key, dedicated, options, no_options, ill, shared)| {
             (
                 key,
                 RestaurantReportCounts {
                     dedicated,
                     options,
                     no_options,
+                    ill,
+                    shared,
                 },
             )
         })
@@ -760,6 +829,29 @@ async fn create(
         .into_response())
 }
 
+/// The questions of a review. An app that does not send one keeps what was answered.
+const ANSWERS: [&str; 4] = ["separateFryer", "separateKitchen", "staffAware", "feltIll"];
+
+/// The answers sent (true, false or null for "not answered"), and whether any of them
+/// says something: then the review needs no written reason.
+fn review_answers(object: &Map<String, Value>) -> ApiResult<(Value, bool)> {
+    let sent: Map<String, Value> = ANSWERS
+        .iter()
+        .filter_map(|key| Some((key.to_string(), object.get(*key)?.clone())))
+        .collect();
+    if sent.values().any(|v| !v.is_boolean() && !v.is_null()) {
+        return Err(ApiError::invalid_input());
+    }
+    let says = sent.iter().any(|(key, v)| {
+        if key == "feltIll" {
+            *v == json!(true)
+        } else {
+            v.is_boolean()
+        }
+    });
+    Ok((Value::Object(sent), says))
+}
+
 async fn gluten_report(
     State(state): State<AppState>,
     auth: AuthUser,
@@ -767,7 +859,12 @@ async fn gluten_report(
     JsonBody(body): JsonBody,
 ) -> ApiResult<Json<Restaurant>> {
     let id = util::restaurant_id(&id)?;
-    let object = util::strict_object(&body, &["support", "note", "scope"])?;
+    let [fryer, kitchen, staff, ill] = ANSWERS;
+    let object = util::strict_object(
+        &body,
+        &["support", "note", "scope", fryer, kitchen, staff, ill],
+    )?;
+    let (answers, answered) = review_answers(object)?;
     let support = support_param(util::req_str(object, "support")?)?;
     let note = util::trimmed(util::opt_str(object, "note")?.unwrap_or(""), 0, 500)?;
     let requested = match util::opt_str(object, "scope")? {
@@ -777,7 +874,11 @@ async fn gluten_report(
         Some(_) => return Err(ApiError::invalid_input()),
     };
     let item = get_restaurant(&state, &id).await?;
-    let note = review_note(&state, auth.id, &note).await?;
+    let note = if answered {
+        note
+    } else {
+        review_note(&state, auth.id, &note).await?
+    };
     let trusted = is_trusted(&state, auth.id).await?;
     let scope = requested.unwrap_or(
         if trusted && support != GlutenSupport::NoGlutenFreeOptions && item.chain.is_some() {
@@ -802,8 +903,13 @@ async fn gluten_report(
         ));
     }
     let written = sqlx::query(
-        "INSERT INTO restaurant_gluten_reports(restaurant_id,user_id,support,note,chain_key,scope) VALUES($1,$2,$3,$4,$5,$6)
-         ON CONFLICT(restaurant_id,user_id) DO UPDATE SET support=$3,note=$4,chain_key=$5,scope=$6,updated_at=now()
+        "INSERT INTO restaurant_gluten_reports(restaurant_id,user_id,support,note,chain_key,scope,separate_fryer,separate_kitchen,staff_aware,felt_ill)
+         VALUES($1,$2,$3,$4,$5,$6,($7->>'separateFryer')::boolean,($7->>'separateKitchen')::boolean,($7->>'staffAware')::boolean,COALESCE(($7->>'feltIll')::boolean,false))
+         ON CONFLICT(restaurant_id,user_id) DO UPDATE SET support=$3,note=$4,chain_key=$5,scope=$6,updated_at=now(),
+           separate_fryer=CASE WHEN $7 ? 'separateFryer' THEN EXCLUDED.separate_fryer ELSE restaurant_gluten_reports.separate_fryer END,
+           separate_kitchen=CASE WHEN $7 ? 'separateKitchen' THEN EXCLUDED.separate_kitchen ELSE restaurant_gluten_reports.separate_kitchen END,
+           staff_aware=CASE WHEN $7 ? 'staffAware' THEN EXCLUDED.staff_aware ELSE restaurant_gluten_reports.staff_aware END,
+           felt_ill=CASE WHEN $7 ? 'feltIll' THEN EXCLUDED.felt_ill ELSE restaurant_gluten_reports.felt_ill END
          WHERE restaurant_gluten_reports.revoked_at IS NULL RETURNING id",
     )
     .bind(&id)
@@ -812,6 +918,7 @@ async fn gluten_report(
     .bind(&note)
     .bind(if scope == "chain" { chain_key } else { None })
     .bind(scope)
+    .bind(&answers)
     .fetch_optional(&state.db)
     .await?;
     if written.is_none() {
@@ -958,6 +1065,12 @@ pub fn routes(state: &AppState) -> Router<AppState> {
                 .route_layer(limit(state, AREA_LIMIT)),
         )
         .route(
+            "/api/v1/restaurants/gluten-free",
+            get(gluten_free)
+                .route_layer(tower_http::compression::CompressionLayer::new())
+                .route_layer(limit(state, SEARCH_LIMIT)),
+        )
+        .route(
             "/api/v1/restaurants/chains",
             get(list_chains).route_layer(limit(state, SUGGEST_LIMIT)),
         )
@@ -985,4 +1098,27 @@ pub fn routes(state: &AppState) -> Router<AppState> {
             "/api/v1/restaurants/{id}/reviews/{review}/confirm",
             post(confirm_review).route_layer(limit(state, reviews::CONFIRM_RESTAURANT_LIMIT)),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_review_without_text_needs_an_answer() {
+        let read = |body: Value| review_answers(body.as_object().unwrap());
+        // Nothing said: the written reason is still needed.
+        assert!(!read(json!({"support": "x"})).unwrap().1);
+        assert!(
+            !read(json!({"separateFryer": null, "feltIll": false}))
+                .unwrap()
+                .1
+        );
+        assert!(read(json!({"separateFryer": false})).unwrap().1);
+        assert!(read(json!({"feltIll": true})).unwrap().1);
+        // Only what was sent: the rest of an earlier review stays.
+        let (sent, _) = read(json!({"support": "x", "staffAware": null})).unwrap();
+        assert_eq!(sent, json!({"staffAware": null}));
+        assert!(read(json!({"separateFryer": "no"})).is_err());
+    }
 }

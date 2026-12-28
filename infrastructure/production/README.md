@@ -6,7 +6,7 @@
 - Never run `docker compose down -v` (or remove a SafeEat volume) on either deployment.
 - Never bind to or touch ports 443, 3307, 3308 or 3399, nginx sites other than `safeeat-funnel.conf`, or HallowFest's containers.
 - Production deploys start with a verified backup (`scripts/deploy-remote.sh` does it); migrations stay additive while a TypeScript image may still be rolled back to.
-- SafeEat uses no paid APIs (2.0.5): no Anthropic or OpenAI key. Label photos are read on the phone; the only model is the self-hosted llama.cpp (`AI_LOCAL_URL`). A leftover `ANTHROPIC_API_KEY` in an env file is ignored.
+- SafeEat uses no paid APIs (2.0.5): no Anthropic or OpenAI key. Label photos are read on the phone, or with a ChatGPT login when that is set up (below, no API key); the only other model is the self-hosted llama.cpp (`AI_LOCAL_URL`). A leftover `ANTHROPIC_API_KEY` in an env file is ignored.
 
 ## Deploying from a workstation (SafeEat 2.0, Rust)
 
@@ -18,6 +18,8 @@ bash scripts/deploy-remote.sh --env production     # asks for confirmation, back
 ```
 
 It builds `safeeat-server:<git sha>` locally (one image for the API, the web viewer, migrations and the OSM import), streams it with `docker save | ssh docker load`, ships the deploy files to `/opt/safeeat/releases/<tag>` (`current-<env>` points at the live one; env files stay in `/opt/safeeat/infrastructure/production`), runs `scripts/deploy-server.sh` with `IMAGE_TAG=<tag> SAFEEAT_SKIP_BUILD=1`, then checks `/api/v1/meta` and the web root through the Funnel. If anything fails it restarts the previous image with its own compose file (recorded from the running container), which works because migrations are additive. After a production deploy the first TypeScript-era compose file is kept as `docker-compose.ts.yml`.
+
+Rolling back by hand to an image older than 2.1.0: those do not know "me sentó mal" and would count such a review as a favourable one. Run this first: `UPDATE restaurant_gluten_reports SET support='NO_GLUTEN_FREE_OPTIONS' WHERE felt_ill;`
 
 The containers are bounded (`api` 384 MB / 1.5 CPU, `web` 128 MB / 0.5 CPU, read-only root filesystems); the Rust API idles at a few MB.
 
@@ -33,6 +35,23 @@ Internal endpoints: `127.0.0.1:4100/health`, `127.0.0.1:4100/ready`, `127.0.0.1:
 
 DNS A/AAAA must point to the server. On a home server, the router must forward TCP 443 to it; forward TCP 80 only for HTTP ACME/redirects. A DNS record alone does not create reachability. Tailscale private access requires an authenticated daemon; Funnel is a separate explicit public publishing configuration. Do not alter unrelated Tailscale routes.
 
+## Label photos with ChatGPT
+
+Optional. The `photo-ai` container runs the official Codex CLI (pinned version and checksum in `photo-ai.Dockerfile`) with a ChatGPT login. Log in with the account of the person who takes the photos: OpenAI does not let anyone else use an account ([account sharing policy](https://help.openai.com/en/articles/10471989-openai-account-sharing-policy)). It uses the plan's allowance, not a paid API. Only trusted accounts can use it (30 photos an hour each) and it reads one photo at a time. With any failure (no login, plan limit, no connection) the app reads the photo on the phone.
+
+1. The owner adds `AI_PHOTO_URL=http://photo-ai:8090` to the environment's env file.
+2. Deploy as usual: `deploy-server.sh` builds and starts `photo-ai`.
+3. Install the current `nginx-funnel.conf` (below) if the live one still limits `/api/v1/products/` to 32 kB: photos would get a 413.
+4. The owner logs in once, on the server, and follows the link and code it prints (`safeeat-preproduction` for the other environment; each one has its own login):
+
+   ```sh
+   docker exec -it safeeat-photo-ai-1 codex login --device-auth
+   ```
+
+5. In ChatGPT, Settings → Data controls, turn off "Improve the model for everyone" if the photos must not be used for training.
+
+`docker exec safeeat-photo-ai-1 codex login status` says whether it is still logged in, and `docker logs safeeat-photo-ai-1` why a photo was not read. The login lives in the `codex-login` volume and is worth as much as a password: never copy it into a backup or a release. To turn it off, remove `AI_PHOTO_URL`, deploy, and run `docker exec safeeat-photo-ai-1 codex logout` before stopping the container.
+
 ## Current Funnel ingress
 
 Status: **PROVISIONAL PRODUCTION / PUBLIC TESTING**. Production is `https://chat-ink.tail552c89.ts.net:10000` (web plus `/api/v1`). Preproduction is `https://chat-ink.tail552c89.ts.net:10000/preproduction`. Append `/health` for web, `/api-health` for API, `/ready` for database readiness, and `/api/v1/meta` for safe environment/version metadata. The GitHub Environments `production` and `preproduction` each contain their own matching API/web base URL. Public Funnel access needs no Tailscale installation on the phone. DuckDNS is not yet a working production origin.
@@ -40,6 +59,16 @@ Status: **PROVISIONAL PRODUCTION / PUBLIC TESTING**. Production is `https://chat
 Production uses `.env`, project `safeeat`, API/web loopback ports 4100/3100 and volume `safeeat_postgres-data`. Preproduction uses `preproduction.env` (0600), project `safeeat-preproduction`, ports 4200/3200, volume `safeeat-preproduction_postgres-data`, independent database/JWT credentials, `IMAGE_TAG=preproduction` and `WEB_BASE_PATH=/preproduction`. The same database name `safeeat` exists inside two isolated PostgreSQL services; automated integration tests use a third disposable service and never either deployed database.
 
 The restaurant catalog uses PostGIS in the existing PostgreSQL 17 data volume. Take and verify a backup before replacing the PostgreSQL image with `postgis/postgis:17-3.5-alpine`, then run the normal migration. Install `osmium-tool` on the deployment host and run `bash scripts/update-restaurant-catalog.sh madrid /opt/safeeat/infrastructure/production/preproduction.env` first (from `/opt/safeeat/current-preproduction`; it runs `safeeat-server import-restaurants` in the api image). Each import recomputes chains from the raw OSM `brand` / `brand:wikidata` tags (`refresh_restaurant_chains()`). Validate the three restaurant filters on preproduction, then import `spain` and `canarias` (Geofabrik publishes the Canary Islands under Africa) with the production `.env`. Each import also downloads the extract's `.poly` boundary: since migration 018 a map cell counts as covered when it lies inside an imported boundary (clipped to it), never just because a venue is nearby. The importer downloads a Geofabrik extract, keeps food venues, and atomically replaces one region; the API keeps its existing provider fallback until a catalog is loaded. The full Spain extract needs several GB of temporary disk and may take time to process. After the initial production import, install and enable `safeeat-restaurants.service` and `.timer` for weekly refreshes. OpenStreetMap attribution remains visible on restaurant details.
+
+### Places with gluten-free options
+
+OpenStreetMap only gives names, addresses and positions; its `diet:gluten_free` tag is not used. `safeeat-server find-gluten-free <zone>...` (zones `madrid`, `extremadura`, `cordoba`, and `spain` for the venues' own sites only) fills `restaurant_web_sources`, always with the page that says so:
+
+1. It reads the website of each venue in the zone and looks for a gluten-free offer (`website`).
+2. It asks ChatGPT (`photo-ai`, `POST /find`) for places coeliacs recommend, town by town, and opens each page to check that it names the place beside a gluten-free mention and is not over five years old (`comments`). Without `AI_PHOTO_URL` this step is skipped. About two and a half minutes per town, 22 towns: enough to use up a Plus plan's allowance for some hours, so it runs at night, and when the allowance ends it waits and goes on (up to 8 hours). Label photos share that allowance.
+3. A recommended place that is not on OpenStreetMap is added at the position CartoCiudad gives for its address.
+
+Run it once by hand after deploying migration 019, then install and enable `safeeat-gluten-free.service` and `.timer`: on the 1st of each month they look for new places and check the old ones again. A page that no longer says it, or that could not be read for 100 days, stops counting. `journalctl -u safeeat-gluten-free` shows, per town, what was saved and what was left out and why.
 
 Deploy preproduction with `bash scripts/deploy-server.sh /opt/safeeat/infrastructure/production/preproduction.env`. Generate its secrets once and preserve them. `nginx-funnel.conf` routes the prefix to the separate API/web; the Rust web viewer reads `WEB_BASE_PATH` at start-up, so no rebuild is needed when it changes. Never run `docker compose down -v` on either deployment.
 

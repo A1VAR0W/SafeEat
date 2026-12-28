@@ -7,6 +7,7 @@ use tokio::sync::Mutex;
 
 use crate::ai_check::AiChecker;
 use crate::config::Config;
+use crate::label_reader::LabelReader;
 use crate::providers::food_data_central::FoodDataCentral;
 use crate::providers::open_food_facts::OpenFoodFacts;
 use crate::providers::openstreetmap::OpenStreetMap;
@@ -25,6 +26,8 @@ pub struct Inner {
     pub osm: OpenStreetMap,
     /// On-server model for the orientative AI analysis (background queue).
     pub ai_check: Option<AiChecker>,
+    /// Label photos read with ChatGPT (trusted accounts only).
+    pub label_reader: Option<LabelReader>,
     /// Per-barcode locks so concurrent lookups share one provider request.
     pub barcode_locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
     pub version: &'static str,
@@ -55,6 +58,10 @@ impl Inner {
                 .ai_local_url
                 .clone()
                 .map(|url| AiChecker::new(http.clone(), url, config.ai_local_model.clone())),
+            label_reader: config
+                .ai_photo_url
+                .as_deref()
+                .map(|url| LabelReader::new(http.clone(), url)),
             barcode_locks: Mutex::new(HashMap::new()),
             version: env!("CARGO_PKG_VERSION"),
             config,

@@ -42,7 +42,13 @@ pub fn photo_body() -> DefaultBodyLimit {
 }
 
 async fn metadata(State(state): State<AppState>) -> Json<serde_json::Value> {
-    Json(json!({"status": "ok", "environment": state.config.app_env, "version": state.version}))
+    // `labelReader` (2.1.0+): the app offers reading a label photo with ChatGPT.
+    Json(json!({
+        "status": "ok",
+        "environment": state.config.app_env,
+        "version": state.version,
+        "labelReader": state.label_reader.is_some(),
+    }))
 }
 
 async fn ready(State(state): State<AppState>) -> Response {

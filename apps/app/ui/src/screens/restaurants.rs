@@ -8,7 +8,11 @@ use wasm_bindgen::prelude::*;
 
 use crate::api::{self, Failure};
 use crate::icons;
-use crate::nav::{use_nav, MapCenter, Route};
+use crate::nav::{use_nav, MapCenter, PlaceChanged, Route};
+use crate::screens::offline_area::{
+    go_offline, map_go_online, offline_status, remember_known, SaveArea,
+};
+use crate::screens::restaurant::{category_label, place_kind};
 use crate::ui::{Empty, ErrorBox, Icon, Loading};
 
 #[wasm_bindgen]
@@ -25,7 +29,13 @@ extern "C" {
         on_error: &JsValue,
     );
     #[wasm_bindgen(js_namespace = seMap, js_name = addArea)]
-    fn map_add_area(json: &str);
+    fn map_add_area(json: &str) -> bool;
+    #[wasm_bindgen(js_namespace = seMap, js_name = setKnown)]
+    fn map_set_known(json: &str);
+    #[wasm_bindgen(js_namespace = seMap, js_name = setMe)]
+    fn map_set_me(lat: f64, lng: f64);
+    #[wasm_bindgen(js_namespace = seMap, js_name = update)]
+    fn map_update(json: &str);
     #[wasm_bindgen(js_namespace = seMap, js_name = setResults)]
     fn map_set_results(json: &str);
     #[wasm_bindgen(js_namespace = seMap, js_name = useResults)]
@@ -49,6 +59,8 @@ const EVERYTHING: &str = "restaurantes";
 
 /// Puerta del Sol, only until the real location (or the user's pan) arrives.
 const FALLBACK: (f64, f64) = (40.4168, -3.7038);
+/// Around her: a few streets, with the names of the places.
+const HOME_ZOOM: f64 = 15.0;
 /// Below this zoom the view covers too much ground to list restaurants usefully.
 const MIN_AUTO_ZOOM: f64 = 11.0;
 /// Quiet time after the map stops before searching again (one request per gesture).
@@ -59,13 +71,33 @@ const AUTO_DELAY_MS: u64 = 600;
 const AREA_GROW: f64 = 1.0;
 /// Loads the next area once the view is within half a screen of the loaded edge.
 const AREA_MARGIN: f64 = 0.5;
-/// Below this zoom the map shows the clusters it already has and loads nothing.
-const AREA_MIN_ZOOM: f64 = 11.5;
+/// Below this zoom the map shows the places it already has and loads nothing.
+const AREA_MIN_ZOOM: f64 = 11.5; // REST_MIN_ZOOM in public/map.js
+/// A crowded area comes back with its best-known places only: this much closer, the map
+/// asks again for the rest.
+const AREA_DETAIL_ZOOM: f64 = 0.8;
 /// The server's limit for one area side, in degrees.
 const AREA_MAX_SPAN: f64 = 0.59;
 
 /// `[south, west, north, east]`.
 type Bounds = [f64; 4];
+
+/// An area already on the map, good for views up to `max_zoom` (all of them when it came
+/// back whole).
+#[derive(Clone, Copy)]
+struct Loaded {
+    bounds: Bounds,
+    max_zoom: f64,
+    /// What the server said about its data there (`covered`, `coverage`).
+    covered: Option<bool>,
+    coverage: Option<f64>,
+}
+
+impl Loaded {
+    fn covers(&self, need: Bounds, zoom: f64) -> bool {
+        zoom <= self.max_zoom && contains(self.bounds, need)
+    }
+}
 
 fn grow(b: Bounds, k: f64) -> Bounds {
     let h = (b[2] - b[0]) * k;
@@ -98,6 +130,12 @@ struct AreaPlace {
     lat: f64,
     lng: f64,
     support: GlutenSupport,
+    /// OpenStreetMap category; older servers do not send it.
+    #[serde(default)]
+    kind: Option<String>,
+    /// Recommended by coeliacs; older servers do not send it.
+    #[serde(default)]
+    comments: bool,
 }
 
 /// What the card over the map shows for the tapped pin.
@@ -106,6 +144,7 @@ struct Preview {
     id: String,
     name: String,
     support: GlutenSupport,
+    comments: bool,
     detail: String,
 }
 
@@ -115,7 +154,9 @@ impl Preview {
             id: r.id.clone(),
             name: r.name.clone(),
             support: r.gluten_support,
+            comments: r.comments,
             detail: [
+                Some(place_kind(r)).filter(|kind| !kind.is_empty()),
                 r.distance_m.map(distance),
                 (!r.address.is_empty()).then(|| r.address.clone()),
             ]
@@ -145,6 +186,17 @@ enum Filter {
     All,
     Options,
     Dedicated,
+}
+
+impl Filter {
+    /// Its name for the map and for the server's `glutenMode`.
+    fn key(self) -> &'static str {
+        match self {
+            Filter::All => "all",
+            Filter::Options => "options",
+            Filter::Dedicated => "dedicated",
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -209,19 +261,20 @@ async fn locate() -> Option<(f64, f64)> {
 }
 
 /// The list's restaurants as map pins (the same shape as the area's).
+fn place_json(r: &Restaurant) -> Option<serde_json::Value> {
+    Some(serde_json::json!({
+        "id": r.id,
+        "name": r.name,
+        "lat": r.latitude?,
+        "lng": r.longitude?,
+        "support": r.gluten_support.as_str(),
+        "kind": r.category,
+        "comments": r.comments,
+    }))
+}
+
 fn places_json(items: &[Restaurant]) -> String {
-    let places: Vec<serde_json::Value> = items
-        .iter()
-        .filter_map(|r| {
-            Some(serde_json::json!({
-                "id": r.id,
-                "name": r.name,
-                "lat": r.latitude?,
-                "lng": r.longitude?,
-                "support": r.gluten_support.as_str(),
-            }))
-        })
-        .collect();
+    let places: Vec<serde_json::Value> = items.iter().filter_map(place_json).collect();
     serde_json::Value::Array(places).to_string()
 }
 
@@ -233,8 +286,8 @@ pub fn distance(m: f64) -> String {
     }
 }
 
-/// Favourable restaurant information always comes from other users or OpenStreetMap
-/// tags, never from a verified source, so it is shown as orientative (blue), not as a
+/// Favourable restaurant information comes from other users, the venue's own site or
+/// coeliacs' pages, never from a verified source, so it is shown as orientative (blue), not as a
 /// green safety badge. Warnings keep their colour.
 pub fn support_tone(s: GlutenSupport) -> &'static str {
     match s {
@@ -244,10 +297,21 @@ pub fn support_tone(s: GlutenSupport) -> &'static str {
     }
 }
 
+/// The gluten label of a card, and whether it is there because someone recommended it.
+fn support_badges(support: GlutenSupport, comments: bool) -> impl IntoView {
+    view! {
+        <span class="badges">
+            <span class=format!("badge {}", support_tone(support))>{support.label()}</span>
+            {(comments && support.is_positive())
+                .then(|| view! { <span class="badge origin">"Según una reseña"</span> })}
+        </span>
+    }
+}
+
 /// Position of the panel over the map.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Sheet {
-    /// Only the filter: the map is the screen.
+    /// Only its status line: the map is the screen.
     Peek,
     /// About half the screen: the nearest restaurants.
     Half,
@@ -255,9 +319,9 @@ enum Sheet {
     Full,
 }
 
-/// Visible height of the collapsed panel (handle, status line and filter); the same as
+/// Visible height of the collapsed panel (handle and status line); the same as
 /// `--sheet-peek` in style.css.
-const PEEK_PX: f64 = 124.0;
+const PEEK_PX: f64 = 66.0;
 /// Visible share of the screen in the middle position (`--sheet-half`).
 const HALF_SHARE: f64 = 0.45;
 /// A drag shorter than this is a tap on the handle.
@@ -346,10 +410,7 @@ fn wait_seconds(failure: &Failure) -> Option<u64> {
 fn passes(filter: Filter, support: GlutenSupport) -> bool {
     match filter {
         Filter::All => true,
-        Filter::Options => matches!(
-            support,
-            GlutenSupport::GlutenFreeOptions | GlutenSupport::DedicatedGlutenFree
-        ),
+        Filter::Options => support.is_positive(),
         Filter::Dedicated => support == GlutenSupport::DedicatedGlutenFree,
     }
 }
@@ -364,6 +425,42 @@ fn window_height() -> f64 {
         .ok()
         .and_then(|v| v.as_f64())
         .unwrap_or(800.0)
+}
+
+const RETRY_OFFLINE: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// The server answers again: leave the phone's copy.
+fn connected(offline: RwSignal<Option<f64>>) {
+    if offline.get_untracked().is_some() {
+        map_go_online();
+        offline.set(None);
+    }
+}
+
+/// The places with gluten-free options, to see them from any zoom. Without them (older
+/// server) each area still brings its own; without connection the phone's copy is shown.
+fn load_known(offline: RwSignal<Option<f64>>) {
+    spawn_local(async move {
+        match api::get::<serde_json::Value>("/restaurants/gluten-free").await {
+            Ok(found) if found["items"].is_array() => {
+                let places = found["items"].to_string();
+                map_set_known(&places);
+                connected(offline);
+                remember_known(&places).await;
+            }
+            Ok(_) => {}
+            Err(f) => {
+                web_sys::console::warn_1(&format!("gluten-free: {}", f.message).into());
+                if f.status == 0 {
+                    if offline.get_untracked().is_none() {
+                        offline.set(go_offline().await);
+                    }
+                    // The phone says nothing when it is the server that comes back.
+                    set_timeout(move || load_known(offline), RETRY_OFFLINE);
+                }
+            }
+        }
+    });
 }
 
 #[component]
@@ -393,8 +490,10 @@ pub fn RestaurantsScreen() -> impl IntoView {
     let me = StoredValue::new(None::<(f64, f64)>);
     // Areas already on the map, the one on its way and whether the catalog covers it
     // (outside it the pins are the list's results).
-    let loaded = StoredValue::new(Vec::<Bounds>::new());
-    let in_flight = StoredValue::new(None::<Bounds>);
+    let loaded = StoredValue::new(Vec::<Loaded>::new());
+    let in_flight = StoredValue::new(None::<Loaded>);
+    // Goes up with each review: an area asked before it would paint the old answer.
+    let reviews = StoredValue::new(0u32);
     let covered = RwSignal::new(None::<bool>);
     // Share of the last area with catalog data: below 95 % part of the map has no data,
     // which is not the same as having no restaurants.
@@ -402,6 +501,8 @@ pub fn RestaurantsScreen() -> impl IntoView {
     let area_loading = RwSignal::new(false);
     let area_wait_until = StoredValue::new(0.0f64);
     let last_view = StoredValue::new(None::<(Bounds, f64)>);
+    // Without connection, the copy shown (see `offline_area`).
+    let offline = RwSignal::new(None::<f64>);
     // `load_area` cannot name itself: its retry after a 429 goes through this copy.
     let area_slot = StoredValue::new(None::<Callback<(Bounds, f64)>>);
 
@@ -421,7 +522,7 @@ pub fn RestaurantsScreen() -> impl IntoView {
     let cache = StoredValue::new(ResultCache::default());
     // A search skipped because nobody looks at the list (collapsed panel, pins from the
     // catalog): made when the panel opens.
-    let skipped = StoredValue::new(false);
+    let skipped = RwSignal::new(false);
     let pump = StoredValue::new(None::<Callback<()>>);
     let kick = move || {
         if let Some(p) = pump.get_value() {
@@ -435,45 +536,66 @@ pub fn RestaurantsScreen() -> impl IntoView {
             return;
         }
         let need = cap(grow(view, AREA_MARGIN));
-        let have = loaded.with_value(|l| l.iter().any(|b| contains(*b, need)))
-            || in_flight.get_value().is_some_and(|b| contains(b, need));
-        if have {
+        if in_flight.get_value().is_some_and(|a| a.covers(need, z)) {
+            return;
+        }
+        let have = loaded.with_value(|l| l.iter().rev().find(|a| a.covers(need, z)).copied());
+        if let Some(have) = have {
+            // Back where the data is known: an area still on its way is not this view.
+            in_flight.set_value(None);
+            area_loading.set(false);
+            covered.set(have.covered);
+            coverage.set(have.coverage);
             return;
         }
         let want = cap(grow(view, AREA_GROW));
-        in_flight.set_value(Some(want));
+        let asked = Loaded {
+            bounds: want,
+            max_zoom: z + AREA_DETAIL_ZOOM,
+            covered: None,
+            coverage: None,
+        };
+        in_flight.set_value(Some(asked));
         area_loading.set(true);
         spawn_local(async move {
             let path = format!(
-                "/restaurants/area?south={:.4}&west={:.4}&north={:.4}&east={:.4}",
+                "/restaurants/area?south={:.4}&west={:.4}&north={:.4}&east={:.4}&spread=true",
                 want[0], want[1], want[2], want[3]
             );
+            let asked_at = reviews.get_value();
             let result = api::get::<serde_json::Value>(&path).await;
+            if reviews.get_value() != asked_at {
+                return;
+            }
             // Only the latest area decides coverage: an older answer arriving late
             // must not describe the view she has moved to.
-            let latest = in_flight.get_value() == Some(want);
+            let latest = in_flight.get_value().is_some_and(|a| a.bounds == want);
             if latest {
                 in_flight.set_value(None);
                 area_loading.set(false);
             }
             match result {
                 Ok(found) => {
-                    map_add_area(&found["items"].to_string());
-                    // A crowded area comes back cut (its farthest places missing):
-                    // count only the part around the view as loaded.
-                    let done = if found["truncated"].as_bool() == Some(true) {
-                        need
-                    } else {
-                        want
+                    let trimmed = map_add_area(&found["items"].to_string());
+                    connected(offline);
+                    let whole = found["truncated"].as_bool() != Some(true);
+                    let done = Loaded {
+                        max_zoom: if whole { f64::INFINITY } else { asked.max_zoom },
+                        covered: found["covered"].as_bool(),
+                        coverage: found["coverage"].as_f64(),
+                        ..asked
                     };
                     loaded.update_value(|l| {
+                        if trimmed {
+                            l.clear();
+                        }
                         l.push(done);
                         let extra = l.len().saturating_sub(24);
                         l.drain(..extra);
                     });
                     if latest {
-                        covered.set(found["covered"].as_bool());
-                        coverage.set(found["coverage"].as_f64());
+                        covered.set(done.covered);
+                        coverage.set(done.coverage);
                     }
                 }
                 // Too many requests: wait what the server says, then load the view
@@ -586,9 +708,8 @@ pub fn RestaurantsScreen() -> impl IntoView {
             return;
         }
         let mode = match key.filter {
-            Filter::All => "",
-            Filter::Options => "&glutenMode=options",
-            Filter::Dedicated => "&glutenMode=dedicated",
+            Filter::All => String::new(),
+            other => format!("&glutenMode={}", other.key()),
         };
         let path = format!(
             "/restaurants/search?q={}&latitude={lat:.5}&longitude={lng:.5}{mode}",
@@ -630,11 +751,12 @@ pub fn RestaurantsScreen() -> impl IntoView {
 
     // Ask for the list (or note that it is owed when nobody is looking at it).
     let request = move |fit: bool| {
-        if !fit && !list_needed() {
-            skipped.set_value(true);
+        // Few places are «100 %»: with none in view, the panel has to say so.
+        if !fit && !list_needed() && filter.get_untracked() != Filter::Dedicated {
+            skipped.set(true);
             return;
         }
-        skipped.set_value(false);
+        skipped.set(false);
         intent.set_value(Some(fit || intent.get_value() == Some(true)));
         loading.set(true);
         kick();
@@ -646,10 +768,38 @@ pub fn RestaurantsScreen() -> impl IntoView {
     Effect::new(move |_| {
         let open = sheet.get() != Sheet::Peek;
         let uncovered = covered.get() == Some(false);
-        if (open || uncovered) && skipped.get_value() {
+        if (open || uncovered) && skipped.get_untracked() {
             search();
         }
     });
+
+    // A review changes one place at once, and maybe its whole chain: everything loaded
+    // before it is asked again.
+    expect_context::<PlaceChanged>()
+        .0
+        .set_value(Some(Callback::new(move |item: Restaurant| {
+            if let Some(place) = place_json(&item) {
+                map_update(&place.to_string());
+            }
+            results.update(|r| {
+                for shown in r.iter_mut().flat_map(|(_, items)| items) {
+                    if shown.id == item.id {
+                        shown.gluten_support = item.gluten_support;
+                        shown.comments = item.comments;
+                    }
+                }
+            });
+            reviews.update_value(|n| *n += 1);
+            cache.set_value(ResultCache::default());
+            shown.set_value(None);
+            loaded.set_value(Vec::new());
+            in_flight.set_value(None);
+            load_known(offline);
+            if let Some((view, z)) = last_view.get_value() {
+                load_area(view, z);
+            }
+            search();
+        })));
 
     // Mount the map once the host element exists.
     Effect::new(move |_| {
@@ -683,25 +833,52 @@ pub fn RestaurantsScreen() -> impl IntoView {
             },
         );
         let on_view = Closure::<dyn FnMut(f64, f64, f64, f64, f64)>::new(
-            move |south, west, north, east, z: f64| load_area([south, west, north, east], z),
+            move |south, west, north, east, z: f64| {
+                load_area([south, west, north, east], z);
+            },
         );
         let on_select = Closure::<dyn FnMut(String)>::new(move |id: String| {
+            // A tap on the map itself closes the card.
+            if id.is_empty() {
+                selected.set(None);
+                map_select("");
+                return;
+            }
+            let place: Option<AreaPlace> = serde_json::from_str(&map_place(&id)).ok();
             let found = results.with_untracked(|r| {
                 r.as_ref()
                     .and_then(|(_, items)| items.iter().find(|x| x.id == id))
-                    .map(Preview::from_restaurant)
+                    .map(|r| {
+                        let mut shown = Preview::from_restaurant(r);
+                        // The map is told at once about her own reviews; the list is not.
+                        if let Some(p) = &place {
+                            shown.support = p.support;
+                            shown.comments = p.comments;
+                        }
+                        shown
+                    })
             });
             // A pin of the area outside the list: what the map knows is enough.
             let found = found.or_else(|| {
-                let place: AreaPlace = serde_json::from_str(&map_place(&id)).ok()?;
+                let place = place?;
                 Some(Preview {
-                    detail: me
-                        .get_value()
-                        .map(|here| distance(metres_between(here, (place.lat, place.lng))))
-                        .unwrap_or_default(),
+                    detail: [
+                        place
+                            .kind
+                            .as_deref()
+                            .and_then(category_label)
+                            .map(String::from),
+                        me.get_value()
+                            .map(|here| distance(metres_between(here, (place.lat, place.lng)))),
+                    ]
+                    .into_iter()
+                    .flatten()
+                    .collect::<Vec<_>>()
+                    .join(" · "),
                     id: place.id,
                     name: place.name,
                     support: place.support,
+                    comments: place.comments,
                 })
             });
             match found {
@@ -729,13 +906,15 @@ pub fn RestaurantsScreen() -> impl IntoView {
         on_view.forget();
         on_select.forget();
         on_error.forget();
+        load_known(offline);
         spawn_local(async move {
             match locate().await {
                 Some((lat, lng)) => {
                     located.set(Some(true));
                     me.set_value(Some((lat, lng)));
+                    map_set_me(lat, lng);
                     center.set_value((lat, lng));
-                    map_fly_to(lat, lng, 14.0);
+                    map_fly_to(lat, lng, HOME_ZOOM);
                 }
                 None => located.set(Some(false)),
             }
@@ -743,13 +922,35 @@ pub fn RestaurantsScreen() -> impl IntoView {
         });
     });
 
+    // The connection goes and comes back while the app is open.
+    let lost = window_event_listener(leptos::ev::offline, move |_| {
+        spawn_local(async move { offline.set(go_offline().await) });
+    });
+    let back = window_event_listener(leptos::ev::online, move |_| {
+        map_go_online();
+        offline.set(None);
+        failure.set(None);
+        loaded.set_value(Vec::new());
+        in_flight.set_value(None);
+        load_known(offline);
+        if let Some((view, z)) = last_view.get_value() {
+            load_area(view, z);
+        }
+        search();
+    });
+    on_cleanup(move || {
+        lost.remove();
+        back.remove();
+    });
+
     let relocate = move |_| {
         spawn_local(async move {
             if let Some((lat, lng)) = locate().await {
                 located.set(Some(true));
                 me.set_value(Some((lat, lng)));
+                map_set_me(lat, lng);
                 center.set_value((lat, lng));
-                map_fly_to(lat, lng, 14.0);
+                map_fly_to(lat, lng, HOME_ZOOM);
                 query.set(EVERYTHING.into());
                 text.set(String::new());
                 search();
@@ -763,20 +964,23 @@ pub fn RestaurantsScreen() -> impl IntoView {
         view! {
             <button
                 type="button"
-                role="radio"
+                class="chip"
                 class:active=move || filter.get() == value
-                aria-checked=move || (filter.get() == value).to_string()
+                aria-pressed=move || (filter.get() == value).to_string()
                 on:click=move |_| {
                     if filter.get_untracked() == value {
                         return; // the same filter again asks nothing
                     }
                     filter.set(value);
+                    // A card whose place the filter hides would point at nothing.
+                    if selected.with_untracked(|s| {
+                        s.as_ref().is_some_and(|s| !passes(value, s.support))
+                    }) {
+                        selected.set(None);
+                        map_select("");
+                    }
                     // The pins change at once; the list follows once the taps stop.
-                    map_set_filter(match value {
-                        Filter::All => "all",
-                        Filter::Options => "options",
-                        Filter::Dedicated => "dedicated",
-                    });
+                    map_set_filter(value.key());
                     if let Some(h) = filter_timer.get_value() {
                         h.clear();
                     }
@@ -872,6 +1076,9 @@ pub fn RestaurantsScreen() -> impl IntoView {
         })
     };
     let status = move || {
+        if let Some(at) = offline.get() {
+            return offline_status(at);
+        }
         if let Some(s) = retry_in.get() {
             return format!("Muchas búsquedas seguidas: reintentamos en {s} s");
         }
@@ -882,7 +1089,10 @@ pub fn RestaurantsScreen() -> impl IntoView {
             return "No se ha podido cargar la lista".to_string();
         }
         match visible().map(|v| v.len()) {
-            Some(n) if sheet.get() != Sheet::Peek || !skipped.get_value() => format!(
+            Some(0) if filter.get() == Filter::Dedicated => {
+                "Nadie ha confirmado ninguno por esta zona".to_string()
+            }
+            Some(n) if sheet.get() != Sheet::Peek || !skipped.get() => format!(
                 "{n} {} cerca",
                 if n == 1 {
                     "restaurante"
@@ -901,14 +1111,29 @@ pub fn RestaurantsScreen() -> impl IntoView {
             class:sheet-half=move || sheet.get() == Sheet::Half && drag.get().is_none()
         >
             <div class="map" node_ref=host></div>
-            <SuggestBox query=query text=text center=center on_search=Callback::new(move |_| typed_search()) />
+            <div class="map-top">
+                <SuggestBox query=query text=text center=center on_search=Callback::new(move |_| typed_search()) />
+                <div
+                    class="map-filters"
+                    role="group"
+                    aria-label="Filtro de gluten"
+                    aria-busy=move || loading.get().to_string()
+                >
+                    {segment(Filter::All, "Todos")}
+                    {segment(Filter::Options, "Con opciones sin gluten")}
+                    {segment(Filter::Dedicated, "100 % sin gluten")}
+                </div>
+            </div>
             <div class="map-controls" class:lifted=move || selected.with(Option::is_some)>
+                <Show when=move || offline.get().is_none()>
+                    <SaveArea view=move |()| last_view.get_value().map(|(view, _)| view) />
+                </Show>
                 <button class="icon-button raised" aria-label="Ir a mi ubicación" on:click=relocate>
                     <Icon svg=icons::LOCATE />
                 </button>
             </div>
             <Show when=move || too_far.get() && selected.with(Option::is_none)>
-                <p class="map-hint raised" role="status">"Acerca el mapa para ver restaurantes"</p>
+                <p class="map-hint raised" role="status">"Acerca el mapa para ver todos los restaurantes"</p>
             </Show>
             <Show when=move || {
                 !too_far.get()
@@ -931,7 +1156,7 @@ pub fn RestaurantsScreen() -> impl IntoView {
                             <span class="row-title">{r.name.clone()}</span>
                             {(!r.detail.is_empty()).then(|| view! { <span class="muted small">{r.detail.clone()}</span> })}
                             <span class="map-preview-foot">
-                                <span class=format!("badge {}", support_tone(r.support))>{r.support.label()}</span>
+                                {support_badges(r.support, r.comments)}
                                 <span class="map-preview-open">"Ver ficha" <Icon svg=icons::CHEVRON /></span>
                             </span>
                         </button>
@@ -939,7 +1164,7 @@ pub fn RestaurantsScreen() -> impl IntoView {
                             <Icon svg=icons::CLOSE />
                         </button>
                     </div>
-                }
+                }.into_any()
             })}
         </div>
         <section
@@ -1000,16 +1225,6 @@ pub fn RestaurantsScreen() -> impl IntoView {
                     </Show>
                 </div>
             </div>
-            <div
-                class="segmented three"
-                role="radiogroup"
-                aria-label="Filtro de gluten"
-                aria-busy=move || loading.get().to_string()
-            >
-                {segment(Filter::All, "Todos")}
-                {segment(Filter::Options, "Con opciones")}
-                {segment(Filter::Dedicated, "100 % sin gluten")}
-            </div>
             <div class="sheet-body">
                 <details class="legend-box">
                     <summary class="small">"Qué significan los colores"</summary>
@@ -1036,7 +1251,14 @@ pub fn RestaurantsScreen() -> impl IntoView {
                 {move || match visible() {
                     None => ().into_any(),
                     Some(items) if items.is_empty() => view! {
-                        <Empty title="Nada por aquí" text="No hay restaurantes con ese filtro en lo que tenemos de esta zona. Mueve el mapa o prueba «Todos»." />
+                        <Empty
+                            title="Nada por aquí"
+                            text=if filter.get() == Filter::Dedicated {
+                                "Un sitio sale aquí cuando alguien confirma en SafeEat que todo lo que sirve es sin gluten: lo que diga una web no basta. Prueba «Con opciones sin gluten»."
+                            } else {
+                                "No hay restaurantes con ese filtro en lo que tenemos de esta zona. Mueve el mapa o prueba «Todos»."
+                            }
+                        />
                     }.into_any(),
                     Some(items) => view! {
                         <ul class="list">
@@ -1081,7 +1303,7 @@ pub fn RestaurantRow(item: Restaurant) -> impl IntoView {
                         .collect::<Vec<_>>()
                         .join(" · ")}
                 </span>
-                <span class=format!("badge {}", support_tone(item.gluten_support))>{item.gluten_support.label()}</span>
+                {support_badges(item.gluten_support, item.comments)}
                 {item.chain.clone().map(|c| view! { <span class="muted small">"Cadena: " {c.name}</span> })}
             </span>
             <Icon svg=icons::CHEVRON class="chevron" />
@@ -1131,6 +1353,14 @@ fn SuggestBox(
             }
         });
     };
+    // Closes the list for good: one still on its way must not open it over the results.
+    let close = move || {
+        if let Some(h) = timer.get_value() {
+            h.clear();
+        }
+        generation.update_value(|g| *g += 1);
+        items.set(vec![]);
+    };
     let on_input = move |ev| {
         let value = event_target_value(&ev);
         text.set(value.clone());
@@ -1138,7 +1368,7 @@ fn SuggestBox(
             h.clear();
         }
         if value.trim().chars().count() < 2 {
-            items.set(vec![]);
+            close();
             return;
         }
         // Debounce: one request when typing pauses.
@@ -1150,7 +1380,7 @@ fn SuggestBox(
         timer.set_value(handle);
     };
     let choose = move |s: RestaurantSuggestion| {
-        items.set(vec![]);
+        close();
         hide_keyboard();
         match (s.kind, s.chain_key.clone(), s.id.clone()) {
             (SuggestionKind::Chain, Some(key), _) => nav.push(Route::Chain(key)),
@@ -1172,7 +1402,7 @@ fn SuggestBox(
         <form class="suggest" role="search" on:submit=move |ev| {
             ev.prevent_default();
             let q = text.get_untracked().trim().to_string();
-            if q.chars().count() >= 2 { query.set(q); items.set(vec![]); hide_keyboard(); on_search.run(()); }
+            if q.chars().count() >= 2 { query.set(q); close(); hide_keyboard(); on_search.run(()); }
         }>
             <span class="icon suggest-icon" inner_html=icons::SEARCH></span>
             <input
@@ -1242,6 +1472,26 @@ mod tests {
         assert_eq!(snap(half + 120.0, 200.0, h, w), Sheet::Peek);
         // A short screen never puts the middle position below the collapsed one.
         assert!(sheet_offset(Sheet::Half, 200.0, 300.0) <= sheet_offset(Sheet::Peek, 200.0, 300.0));
+    }
+
+    #[test]
+    fn a_thinned_area_is_asked_again_closer() {
+        let around = [40.0, -4.0, 41.0, -3.0];
+        let view = [40.4, -3.8, 40.5, -3.7];
+        let thinned = Loaded {
+            bounds: around,
+            max_zoom: 14.0 + AREA_DETAIL_ZOOM,
+            covered: Some(true),
+            coverage: Some(1.0),
+        };
+        assert!(thinned.covers(view, 14.0));
+        assert!(!thinned.covers(view, 15.0));
+        assert!(!thinned.covers([39.9, -3.8, 40.5, -3.7], 14.0));
+        let whole = Loaded {
+            max_zoom: f64::INFINITY,
+            ..thinned
+        };
+        assert!(whole.covers(view, 19.0));
     }
 
     #[test]

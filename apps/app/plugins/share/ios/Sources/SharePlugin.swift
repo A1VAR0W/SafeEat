@@ -8,6 +8,10 @@ class ShareArgs: Decodable {
   let title: String?
 }
 
+class OpenArgs: Decodable {
+  let url: String
+}
+
 /// Opens the iOS share sheet with a plain-text message (a SafeEat link).
 class SharePlugin: Plugin {
   @objc public func share(_ invoke: Invoke) throws {
@@ -24,6 +28,24 @@ class SharePlugin: Plugin {
         x: root.view.bounds.midX, y: root.view.bounds.maxY - 80, width: 0, height: 0)
       root.present(sheet, animated: true)
       invoke.resolve()
+    }
+  }
+
+  /// Google Maps, the browser...: outside the app.
+  @objc public func open(_ invoke: Invoke) throws {
+    let args = try invoke.parseArgs(OpenArgs.self)
+    guard let url = URL(string: args.url) else {
+      invoke.reject("No se pudo abrir el enlace")
+      return
+    }
+    DispatchQueue.main.async {
+      UIApplication.shared.open(url, options: [:]) { opened in
+        if opened {
+          invoke.resolve()
+        } else {
+          invoke.reject("No se pudo abrir el enlace")
+        }
+      }
     }
   }
 }

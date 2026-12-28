@@ -1,11 +1,19 @@
-//! Photo of an ingredient list. The text is read on the phone (Tesseract, `ocr.js`):
-//! the photo never leaves it. She can correct the text; then the server's
-//! deterministic engine analyses it. A reading she has not checked against the label
-//! never gives a favourable answer (the engine treats it as unchecked OCR).
+//! Photo of an ingredient list. Two readers give the same thing, a text to check:
+//! - ChatGPT through the SafeEat server, for trusted accounts and only while «Leer con
+//!   ChatGPT» is on: the screen says that the photo is sent.
+//! - Tesseract on the phone (`ocr.js`), for everyone else and whenever the first fails:
+//!   the photo never leaves it.
+//!
+//! She can correct the text; then the server's deterministic engine analyses it. A
+//! reading she has not checked against the label may warn, but never gives a favourable
+//! answer (the engine treats it as unchecked OCR).
+//!
+//! When she comes from a barcode, the text she has checked is stored under it with its
+//! photo: the next scan answers from the database, without asking ChatGPT again.
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use safeeat_contracts::Product;
+use safeeat_contracts::{GlutenStatus, LabelReading, Meta, Product};
 use serde::Deserialize;
 use serde_json::json;
 use wasm_bindgen::prelude::*;
@@ -22,6 +30,8 @@ extern "C" {
         file: web_sys::File,
         progress: &js_sys::Function,
     ) -> Result<JsValue, JsValue>;
+    #[wasm_bindgen(js_namespace = window, js_name = safeeatPhotoJpeg, catch)]
+    async fn safeeat_photo_jpeg(file: web_sys::File) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(js_namespace = window, js_name = safeeatOcrStop)]
     fn safeeat_ocr_stop();
 }
@@ -30,6 +40,15 @@ extern "C" {
 const MAX_TEXT: usize = 12000;
 
 pub const OCR_WARNING: &str = "El reconocimiento automático de texto puede cometer errores. Comprueba siempre el etiquetado original.";
+
+/// What a reader writes where it could not read.
+const GAP: &str = "[ilegible]";
+/// Her choice between the two readers, kept on the phone ("off" = only on the phone).
+const AI_KEY: &str = "safeeat.label-ai";
+
+fn storage() -> Option<web_sys::Storage> {
+    web_sys::window()?.local_storage().ok().flatten()
+}
 
 #[derive(Deserialize)]
 struct Reading {
@@ -60,6 +79,48 @@ pub fn legibility(text: &str, confidence: f64) -> Legibility {
         Legibility::Doubtful
     } else {
         Legibility::Good
+    }
+}
+
+/// The same three levels for a reading by ChatGPT, which gives no confidence.
+pub fn ai_legibility(readable: bool, complete: bool) -> Legibility {
+    match (readable, complete) {
+        (false, _) => Legibility::Illegible,
+        (true, false) => Legibility::Doubtful,
+        (true, true) => Legibility::Good,
+    }
+}
+
+/// The first answer after a reading by ChatGPT: a tone, a title and what to do.
+/// Only warnings are answers; anything else says what is still missing.
+pub fn first_answer(r: &LabelReading) -> (&'static str, String, String) {
+    let words = r.gluten_words.join(", ");
+    match r.assessment.status {
+        GlutenStatus::ContainsGluten => (
+            "tone-danger",
+            "Contiene gluten".into(),
+            if words.is_empty() {
+                "La etiqueta declara gluten entre los ingredientes.".into()
+            } else {
+                format!("En la etiqueta se lee: {words}.")
+            },
+        ),
+        GlutenStatus::MayContainTraces => (
+            "tone-caution",
+            "Puede contener trazas de gluten".into(),
+            "La etiqueta avisa de posibles trazas.".into(),
+        ),
+        _ if !words.is_empty() => (
+            "tone-caution",
+            "Revisa estas palabras".into(),
+            format!("ChatGPT señala como posible gluten: {words}. Compruébalo en la etiqueta."),
+        ),
+        _ => (
+            "tone-unknown",
+            "No se ha leído gluten, pero falta comprobarlo".into(),
+            "Compara el texto con la etiqueta, marca la casilla y analízalo para ver el resultado."
+                .into(),
+        ),
     }
 }
 
@@ -94,6 +155,7 @@ pub fn clean_text(raw: &str) -> String {
 /// correcting it herself.
 pub fn can_confirm(legibility: Option<Legibility>, edited: bool, text: &str) -> bool {
     text.trim().chars().count() >= 3
+        && !text.to_lowercase().contains(GAP)
         && (edited || legibility.is_some_and(|l| l != Legibility::Illegible))
 }
 
@@ -102,10 +164,58 @@ enum Step {
     Idle,
     Preparing,
     Reading(u8),
+    /// ChatGPT is reading it.
+    Asking,
+}
+
+/// `None` when ChatGPT cannot read it (no connection, plan limit, busy...).
+async fn ask_chatgpt(file: web_sys::File) -> Option<LabelReading> {
+    let photo = safeeat_photo_jpeg(file).await.ok()?.as_string()?;
+    let body = json!({ "imageBase64": photo });
+    match api::send::<LabelReading>("POST", "/products/read-label", Some(body)).await {
+        Ok(reading) => Some(reading),
+        Err(failure) => {
+            web_sys::console::warn_1(&format!("read-label: {}", failure.message).into());
+            None
+        }
+    }
+}
+
+/// Stores the checked label under its barcode and gives the product as the next scan
+/// will show it.
+async fn store_product(
+    code: &str,
+    name: &str,
+    text: &str,
+    photo: web_sys::File,
+) -> Result<Product, api::Failure> {
+    let image = safeeat_photo_jpeg(photo)
+        .await
+        .ok()
+        .and_then(|v| v.as_string());
+    let Some(image) = image else {
+        return Err(api::Failure::local(
+            "No se ha podido preparar la foto. Prueba con otra o desmarca «Guardar el producto».",
+        ));
+    };
+    // A name that starts like this gives way to a better one (see the server).
+    let name = if name.is_empty() {
+        format!("Producto {code}")
+    } else {
+        name.to_string()
+    };
+    let body = json!({ "name": name, "ingredients": text, "imageBase64": image });
+    let path = format!("/products/{code}/ingredients-photo");
+    api::send("POST", &path, Some(body)).await
 }
 
 #[component]
-pub fn LabelPhotoScreen() -> impl IntoView {
+pub fn LabelPhotoScreen(barcode: Option<String>) -> impl IntoView {
+    let barcode = StoredValue::new(barcode);
+    let has_barcode = barcode.with_value(Option::is_some);
+    // Kept to store it with the product, only if she wants to.
+    let photo = StoredValue::new_local(None::<web_sys::File>);
+    let keep = RwSignal::new(true);
     let nav = use_nav();
     let session = use_session();
     let step = RwSignal::new(Step::Idle);
@@ -118,6 +228,31 @@ pub fn LabelPhotoScreen() -> impl IntoView {
     let name = RwSignal::new(String::new());
     let error = RwSignal::new(None::<String>);
     let sending = RwSignal::new(false);
+    let answer = RwSignal::new(None::<(&'static str, String, String)>);
+    // ChatGPT did not answer and the phone read the photo instead.
+    let fell_back = RwSignal::new(false);
+    let offered = RwSignal::new(false);
+    // What the screen said when she opened the camera: the only thing `read` goes by,
+    // even if the offer of ChatGPT arrives while she takes the photo.
+    let agreed = StoredValue::new(false);
+    let ai_on = RwSignal::new(
+        storage()
+            .and_then(|s| s.get_item(AI_KEY).ok().flatten())
+            .as_deref()
+            != Some("off"),
+    );
+    // Only trusted accounts can use it: the server reads with one ChatGPT login.
+    let trusted = move || {
+        session
+            .0
+            .with(|u| u.as_ref().is_some_and(|u| u.is_trusted()))
+    };
+    let can_ask = move || offered.get() && trusted();
+    spawn_local(async move {
+        if let Ok(meta) = api::get::<Meta>("/meta").await {
+            offered.try_set(meta.label_reader);
+        }
+    });
 
     on_cleanup(move || {
         if let Some(url) = preview.try_get_untracked().flatten() {
@@ -130,11 +265,20 @@ pub fn LabelPhotoScreen() -> impl IntoView {
         if let Some(old) = preview.get_untracked() {
             let _ = web_sys::Url::revoke_object_url(&old);
         }
+        photo.set_value(Some(file.clone()));
         preview.set(web_sys::Url::create_object_url_with_blob(&file).ok());
         error.set(None);
+        // Nothing of the previous photo stays on screen: neither its text nor her
+        // confirmation may count for this one.
+        typing.set(false);
+        text.set(String::new());
+        read_quality.set(None);
         reviewed.set(false);
         edited.set(false);
-        step.set(Step::Preparing);
+        answer.set(None);
+        fell_back.set(false);
+        let ask = agreed.get_value();
+        step.set(if ask { Step::Asking } else { Step::Preparing });
         let progress = Closure::<dyn FnMut(String, f64)>::new(move |phase: String, p: f64| {
             let next = if phase == "read" {
                 Step::Reading((p.clamp(0.0, 1.0) * 100.0).round() as u8)
@@ -144,6 +288,26 @@ pub fn LabelPhotoScreen() -> impl IntoView {
             step.try_set(next);
         });
         spawn_local(async move {
+            if ask {
+                if let Some(reading) = ask_chatgpt(file.clone()).await {
+                    step.try_set(Step::Idle);
+                    let quality = ai_legibility(reading.readable, reading.complete);
+                    read_quality.try_set(Some(quality));
+                    // An unreadable photo has no first answer.
+                    if quality != Legibility::Illegible {
+                        answer.try_set(Some(first_answer(&reading)));
+                    }
+                    text.try_set(clean_text(&reading.text));
+                    typing.try_set(true);
+                    return;
+                }
+                // She left while ChatGPT was reading: the phone has nothing to read for.
+                if step.try_get_untracked().is_none() {
+                    return;
+                }
+                fell_back.try_set(true);
+                step.try_set(Step::Preparing);
+            }
             let result = safeeat_ocr(file, progress.as_ref().unchecked_ref()).await;
             drop(progress);
             step.try_set(Step::Idle);
@@ -177,23 +341,41 @@ pub fn LabelPhotoScreen() -> impl IntoView {
         }
     };
 
+    let confirmable = move || can_confirm(read_quality.get(), edited.get(), &text.get());
+    // Only what she has compared with the label is stored for the next time.
+    let storing = move || {
+        has_barcode
+            && keep.get()
+            && reviewed.get()
+            && confirmable()
+            && photo.with_value(Option::is_some)
+    };
     let analyze = move || {
         let body_text = text.get_untracked().trim().to_string();
         if body_text.chars().count() < 3 || sending.get_untracked() {
             return;
         }
-        let mut body = json!({
-            "text": body_text,
-            "reviewed": reviewed.get_untracked(),
-        });
+        let checked = reviewed.get_untracked() && confirmable();
         let product_name = name.get_untracked().trim().to_string();
-        if !product_name.is_empty() {
-            body["name"] = json!(product_name);
-        }
+        let store = storing()
+            .then(|| barcode.get_value().zip(photo.get_value()))
+            .flatten();
         sending.set(true);
         error.set(None);
         spawn_local(async move {
-            let result = api::send::<Product>("POST", "/products/analyze-text", Some(body)).await;
+            let result = match store {
+                Some((code, file)) => store_product(&code, &product_name, &body_text, file).await,
+                None => {
+                    let mut body = json!({ "text": body_text, "reviewed": checked });
+                    if !product_name.is_empty() {
+                        body["name"] = json!(product_name);
+                    }
+                    api::send::<Product>("POST", "/products/analyze-text", Some(body)).await
+                }
+            };
+            if sending.try_get_untracked().is_none() {
+                return; // she has left this screen: do not take her to the result
+            }
             sending.try_set(false);
             match result {
                 Ok(p) => nav.push(Route::Product(p.id)),
@@ -204,16 +386,54 @@ pub fn LabelPhotoScreen() -> impl IntoView {
         });
     };
 
-    let busy = move || step.get() != Step::Idle;
-    let confirmable = move || can_confirm(read_quality.get(), edited.get(), &text.get());
+    let busy = move || step.get() != Step::Idle || sending.get();
+    let on_open = move |_| agreed.set_value(can_ask() && ai_on.get_untracked());
+
+    let on_phone = if has_barcode {
+        "El texto se lee en tu móvil: la foto solo se envía si guardas el producto."
+    } else {
+        "El texto se lee en tu móvil: la foto no se envía a ningún sitio."
+    };
+
+    let with_chatgpt = if has_barcode {
+        "La foto se envía a ChatGPT (OpenAI). SafeEat solo la conserva si guardas el producto."
+    } else {
+        "La foto se envía a ChatGPT (OpenAI). SafeEat no la guarda."
+    };
 
     view! {
         <Header title="Foto de ingredientes".to_string() />
         <section class="stack">
             <p class="muted">
                 "Haz una foto solo de la lista de ingredientes, recta y con buena luz. "
-                "El texto se lee en tu móvil: la foto no se envía a ningún sitio."
+                {move || (!can_ask()).then_some(on_phone)}
             </p>
+            <Show when=can_ask>
+                <label class="check">
+                    <input
+                        type="checkbox"
+                        disabled=busy
+                        prop:checked=move || ai_on.get()
+                        on:change=move |ev| {
+                            let on = event_target_checked(&ev);
+                            ai_on.set(on);
+                            if let Some(s) = storage() {
+                                let _ = s.set_item(AI_KEY, if on { "on" } else { "off" });
+                            }
+                        }
+                    />
+                    <span>
+                        "Leer con ChatGPT (más preciso)"
+                        <span class="muted small check-hint">
+                            {move || if ai_on.get() {
+                                with_chatgpt
+                            } else {
+                                on_phone
+                            }}
+                        </span>
+                    </span>
+                </label>
+            </Show>
             <div class="photo-picks">
                 <label class="button" class:disabled=busy>
                     <Icon svg=icons::CAMERA />
@@ -224,6 +444,7 @@ pub fn LabelPhotoScreen() -> impl IntoView {
                         accept="image/*"
                         capture="environment"
                         disabled=busy
+                        on:click=on_open
                         on:change=on_pick
                     />
                 </label>
@@ -235,6 +456,7 @@ pub fn LabelPhotoScreen() -> impl IntoView {
                         type="file"
                         accept="image/*"
                         disabled=busy
+                        on:click=on_open
                         on:change=on_pick
                     />
                 </label>
@@ -248,6 +470,12 @@ pub fn LabelPhotoScreen() -> impl IntoView {
                     <div class="ocr-progress" role="status">
                         <span>"Preparando el lector de texto…"</span>
                         <progress aria-label="Preparando el lector de texto"></progress>
+                    </div>
+                }.into_any(),
+                Step::Asking => view! {
+                    <div class="ocr-progress" role="status">
+                        <span>"ChatGPT está leyendo la etiqueta… Suele tardar unos 10 segundos."</span>
+                        <progress aria-label="Leyendo la etiqueta"></progress>
                     </div>
                 }.into_any(),
                 Step::Reading(p) => view! {
@@ -267,6 +495,19 @@ pub fn LabelPhotoScreen() -> impl IntoView {
                     </button>
                 }
             >
+                // Out of date as soon as she corrects the text.
+                {move || answer.get().filter(|_| !edited.get()).map(|(tone, title, detail)| view! {
+                    <div class=format!("notice {tone}") role="status">
+                        <Icon svg=if tone == "tone-unknown" { icons::HELP } else { icons::ALERT } />
+                        <div class="notice-body">
+                            <p><strong>{title}</strong></p>
+                            <p>{detail}</p>
+                        </div>
+                    </div>
+                })}
+                <Show when=move || fell_back.get()>
+                    <p class="muted small" role="status">"ChatGPT no ha respondido: el texto se ha leído en tu móvil."</p>
+                </Show>
                 <div class="notice tone-caution" role="note">
                     <Icon svg=icons::ALERT />
                     <div class="notice-body"><p>{OCR_WARNING}</p></div>
@@ -303,6 +544,8 @@ pub fn LabelPhotoScreen() -> impl IntoView {
                         on:input=move |ev| {
                             text.set(event_target_value(&ev));
                             edited.set(true);
+                            // What she confirmed was the text before this change.
+                            reviewed.set(false);
                         }
                     ></textarea>
                     <label class="label" for="ocr-name">"Nombre del producto (opcional)"</label>
@@ -317,7 +560,7 @@ pub fn LabelPhotoScreen() -> impl IntoView {
                     <label class="check">
                         <input
                             type="checkbox"
-                            disabled=move || !confirmable()
+                            disabled=move || !confirmable() || busy()
                             prop:checked=move || reviewed.get() && confirmable()
                             on:change=move |ev| reviewed.set(event_target_checked(&ev))
                         />
@@ -327,6 +570,22 @@ pub fn LabelPhotoScreen() -> impl IntoView {
                         <p class="muted small">
                             "Sin esa comprobación, SafeEat no dará un resultado favorable: la lectura puede haberse saltado palabras."
                         </p>
+                    </Show>
+                    <Show when=move || has_barcode>
+                        <label class="check">
+                            <input
+                                type="checkbox"
+                                disabled=busy
+                                prop:checked=move || keep.get()
+                                on:change=move |ev| keep.set(event_target_checked(&ev))
+                            />
+                            <span>
+                                "Guardar el producto para la próxima vez"
+                                <span class="muted small check-hint">
+                                    "Saldrá al escanear su código, sin otra foto. Se guarda cuando has comparado el texto; otros usuarios podrán ver la foto, el nombre y el texto."
+                                </span>
+                            </span>
+                        </label>
                     </Show>
                     <Show
                         when=move || session.0.with(Option::is_some)
@@ -338,9 +597,15 @@ pub fn LabelPhotoScreen() -> impl IntoView {
                         <button
                             class="button"
                             type="submit"
-                            disabled=move || sending.get() || busy() || text.with(|t| t.trim().chars().count() < 3)
+                            disabled=move || busy() || text.with(|t| t.trim().chars().count() < 3)
                         >
-                            {move || if sending.get() { "Analizando…" } else { "Analizar ingredientes" }}
+                            {move || if sending.get() {
+                                "Analizando…"
+                            } else if storing() {
+                                "Analizar y guardar"
+                            } else {
+                                "Analizar ingredientes"
+                            }}
                         </button>
                     </Show>
                 </form>
@@ -384,6 +649,43 @@ mod tests {
             legibility("Ingredientes: harina, sal", 88.0),
             Legibility::Good
         );
+    }
+
+    fn reading(status: &str, words: &[&str]) -> LabelReading {
+        serde_json::from_value(json!({
+            "readable": true, "complete": true, "text": "x", "glutenWords": words,
+            "assessment": {
+                "status": status, "confidence": 0.0, "reasons": [], "evidence": [],
+                "engineVersion": "t"
+            }
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn the_first_answer_warns_but_never_reassures() {
+        let (tone, _, detail) = first_answer(&reading("CONTAINS_GLUTEN", &["trigo"]));
+        assert_eq!(tone, "tone-danger");
+        assert!(detail.contains("trigo"));
+        // The model sees gluten and the rules do not: she is told to look.
+        assert_eq!(
+            first_answer(&reading("UNKNOWN", &["frumento"])).0,
+            "tone-caution"
+        );
+        for status in ["UNKNOWN", "GLUTEN_FREE"] {
+            let (tone, title, _) = first_answer(&reading(status, &[]));
+            assert_eq!(tone, "tone-unknown");
+            assert!(title.contains("falta comprobarlo"));
+        }
+    }
+
+    #[test]
+    fn a_text_with_gaps_cannot_be_confirmed() {
+        assert_eq!(ai_legibility(true, false), Legibility::Doubtful);
+        assert_eq!(ai_legibility(false, true), Legibility::Illegible);
+        let gap = "Arroz, [ilegible], sal";
+        assert!(!can_confirm(Some(Legibility::Good), false, gap));
+        assert!(!can_confirm(Some(Legibility::Doubtful), true, gap));
     }
 
     #[test]

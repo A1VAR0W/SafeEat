@@ -22,7 +22,7 @@ pub struct Failure {
 }
 
 impl Failure {
-    fn local(message: &str) -> Self {
+    pub fn local(message: &str) -> Self {
         Failure {
             status: 0,
             code: "APP".into(),

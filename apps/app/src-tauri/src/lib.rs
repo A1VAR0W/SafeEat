@@ -104,6 +104,10 @@ async fn send(
     access: Option<&str>,
 ) -> Result<(u16, Value), Failure> {
     let mut request = state.http.request(method.clone(), url(path));
+    // ChatGPT takes several seconds to read a label, and a photo is slow to upload.
+    if path == "/products/read-label" || path.ends_with("/ingredients-photo") {
+        request = request.timeout(Duration::from_secs(55));
+    }
     if let Some(token) = access {
         request = request.bearer_auth(token);
     }
@@ -424,6 +428,15 @@ async fn share_link(
     kind: String,
     id: String,
 ) -> Result<Value, Failure> {
+    // An invitation is the same for everyone: it says nothing about who sends it.
+    if kind == "app" {
+        let link = format!("{DOWNLOADS}/");
+        let text = format!(
+            "SafeEat dice si un producto tiene gluten y dónde comer sin gluten, con reseñas de otras personas celíacas. Es gratis, para Android y iPhone: {link}"
+        );
+        let shared = app.share().text(&text, "Invitar");
+        return Ok(json!({ "url": link, "shared": shared }));
+    }
     let (kind, intro) = match kind.as_str() {
         "products" => ("products", "Mira este producto en SafeEat"),
         "restaurants" => ("restaurants", "Mira este restaurante en SafeEat"),
@@ -442,6 +455,17 @@ async fn share_link(
     let text = format!("{intro}, con sus fuentes: {link}");
     let shared = app.share().text(&text, "Compartir");
     Ok(json!({ "url": link, "shared": shared }))
+}
+
+/// Opens a web address outside the app. Links come from map data and web pages: only
+/// `http(s)`, never another app's scheme.
+#[tauri::command]
+async fn open_link(app: AppHandle, url: String) -> Result<(), Failure> {
+    let web = url.starts_with("https://") || url.starts_with("http://");
+    if !web || url.len() > 2000 || !app.share().open(&url) {
+        return Err(failure(400, &Value::Null));
+    }
+    Ok(())
 }
 
 /// Where updates are announced: the same file the 1.x app reads for production, and its
@@ -656,6 +680,7 @@ pub fn run() {
             delete_account,
             logout,
             share_link,
+            open_link,
             update_check,
             update_download,
             update_progress,

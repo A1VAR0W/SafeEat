@@ -21,7 +21,7 @@ uuid.workspace = true
 regex.workspace = true
 once_cell.workspace = true
 axum = { version = "0.8", features = ["macros"] }
-tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal", "sync", "time", "fs", "io-util"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal", "sync", "time", "fs", "io-util", "process"] }
 tower = "0.5"
 tower-http = { version = "0.6", features = ["cors", "limit", "set-header", "compression-gzip", "timeout"] }
 sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "postgres", "uuid", "chrono", "json", "macros", "migrate"] }

@@ -13,6 +13,7 @@ use serde_json::{json, Value};
 use crate::api::{self, Failure};
 use crate::icons;
 use crate::nav::{use_nav, use_session, Route};
+use crate::screens::review_questions::ReviewAnswers;
 use crate::ui::{ErrorBox, Icon};
 
 fn has_role(role: Role) -> impl Fn() -> bool + Copy {
@@ -63,7 +64,13 @@ pub(crate) fn short_date(iso: &str) -> String {
 /// Reviews of a product (`kind = "products"`) or restaurant (`"restaurants"`).
 /// Saving a review re-renders the whole detail screen, which loads them again.
 #[component]
-pub fn CommunityReviews(kind: &'static str, id: String) -> impl IntoView {
+pub fn CommunityReviews(
+    kind: &'static str,
+    id: String,
+    /// Her own review of this very place, when the list has it.
+    #[prop(optional, into)]
+    on_own: Option<Callback<CommunityReview>>,
+) -> impl IntoView {
     let state = RwSignal::new(None::<Result<Vec<CommunityReview>, Failure>>);
     let path = StoredValue::new(format!("/{kind}/{}/reviews", api::enc(&id)));
     let load = move || {
@@ -74,6 +81,11 @@ pub fn CommunityReviews(kind: &'static str, id: String) -> impl IntoView {
             let result = api::get::<Items<CommunityReview>>(&path)
                 .await
                 .map(|i| i.items);
+            if let (Some(tell), Ok(items)) = (on_own, &result) {
+                if let Some(own) = items.iter().find(|r| r.own && !r.inherited) {
+                    tell.try_run(own.clone());
+                }
+            }
             state.try_set(Some(result));
         });
     };
@@ -151,8 +163,9 @@ fn ReviewItem(review: CommunityReview, path: String, reload: Callback<()>) -> im
         <article class=format!("review {}", review_tone(&review.status))>
             <p class="review-title"><strong>{review_label(&review.status)}</strong></p>
             <p class:muted=review.note.is_empty()>
-                {if review.note.is_empty() { "Sin motivo añadido".to_string() } else { review.note.clone() }}
+                {if review.note.is_empty() { "Sin texto".to_string() } else { review.note.clone() }}
             </p>
+            <ReviewAnswers review=review.clone() />
             <p class="muted small">
                 {if review.own { "Tu aportación" } else { "Aportación de la comunidad" }}
                 " · " {short_date(&review.updated_at)}
@@ -415,9 +428,14 @@ struct Shared {
 }
 
 /// Opens the system share sheet with a public link. Where there is no sheet (desktop
-/// development builds), shows the link so it can be copied.
+/// development builds), shows the link so it can be copied. `kind = "app"` invites
+/// someone to install SafeEat.
 #[component]
-pub fn ShareButton(kind: &'static str, id: String) -> impl IntoView {
+pub fn ShareButton(
+    kind: &'static str,
+    #[prop(optional)] id: String,
+    #[prop(default = "Compartir")] label: &'static str,
+) -> impl IntoView {
     let busy = RwSignal::new(false);
     let link = RwSignal::new(None::<String>);
     let error = RwSignal::new(None::<String>);
@@ -453,7 +471,7 @@ pub fn ShareButton(kind: &'static str, id: String) -> impl IntoView {
         <div class="share-row">
             <button class="button ghost" disabled=move || busy.get() on:click=share>
                 <Icon svg=icons::SHARE />
-                {move || if busy.get() { "Preparando enlace…" } else { "Compartir" }}
+                {move || if busy.get() { "Preparando enlace…" } else { label }}
             </button>
             {move || link.get().map(|url| view! {
                 <div class="share-fallback" role="status">

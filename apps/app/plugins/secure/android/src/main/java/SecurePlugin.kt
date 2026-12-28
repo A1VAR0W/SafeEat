@@ -5,6 +5,11 @@ import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
+import android.view.View
+import android.webkit.WebView
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.updatePadding
 import app.tauri.annotation.Command
 import app.tauri.annotation.InvokeArg
 import app.tauri.annotation.TauriPlugin
@@ -38,6 +43,23 @@ class SetArgs {
 class SecurePlugin(private val activity: Activity) : Plugin(activity) {
   private val prefs
     get() = activity.getSharedPreferences("safeeat_secure", Context.MODE_PRIVATE)
+
+  /**
+   * Keeps the page above a navigation bar with buttons: older Androids report no bottom inset to
+   * the page, and its tab bar ended up under the buttons. It lives here because `gen/` is
+   * regenerated on every build and this plugin loads at start.
+   */
+  override fun load(webView: WebView) {
+    super.load(webView)
+    val content = activity.findViewById<View>(android.R.id.content) ?: return
+    ViewCompat.setOnApplyWindowInsetsListener(content) { view, insets ->
+      // 0 with gesture navigation, where the page draws behind the thin bar.
+      val buttons = insets.getInsets(WindowInsetsCompat.Type.tappableElement()).bottom
+      view.updatePadding(bottom = buttons)
+      insets.inset(0, 0, 0, buttons)
+    }
+    ViewCompat.requestApplyInsets(content)
+  }
 
   private fun secretKey(): SecretKey {
     val store = KeyStore.getInstance(KEYSTORE).apply { load(null) }

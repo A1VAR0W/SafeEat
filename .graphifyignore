@@ -1,0 +1,12 @@
+node_modules/
+target/
+dist/
+artifacts/
+.local/
+.claude/
+graphify-out/
+apps/app/ui/public/vendor/
+apps/app/src-tauri/gen/
+crates/gluten-engine/tests/golden.json
+package-lock.json
+Cargo.lock

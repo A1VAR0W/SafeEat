@@ -27,6 +27,8 @@ pub struct Config {
     /// llama.cpp server for the orientative AI analysis (unset: feature off).
     pub ai_local_url: Option<String>,
     pub ai_local_model: String,
+    /// `photo-reader` server that reads label photos with ChatGPT (unset: feature off).
+    pub ai_photo_url: Option<String>,
     pub trust_proxy: u8,
 }
 
@@ -140,6 +142,9 @@ impl Config {
                 .transpose()?,
             ai_local_model: get("AI_LOCAL_MODEL")
                 .unwrap_or_else(|| "Qwen2.5 1.5B en el servidor de SafeEat".into()),
+            ai_photo_url: get("AI_PHOTO_URL")
+                .map(|v| url(&v, "AI_PHOTO_URL"))
+                .transpose()?,
             trust_proxy,
         };
         if config.node_env == NodeEnv::Production {

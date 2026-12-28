@@ -1,8 +1,10 @@
 // On-device text recognition for ingredient photos (Tesseract.js 5, Apache-2.0).
-// Everything runs inside the app: the engine, the Spanish model and the photo stay
-// on the phone. Nothing is sent anywhere and no paid service is used.
+// Everything here runs inside the app: the engine, the Spanish model and the photo stay
+// on the phone, and no paid service is used. The only way a photo leaves is
+// `safeeatPhotoJpeg`, which prepares it for the reading with ChatGPT she can turn off.
 //
 // `safeeatOcr(file, onProgress)` → Promise<{ text, confidence }>, confidence 0–100.
+// `safeeatPhotoJpeg(file)` → Promise<string>, a base64 JPEG within the server's limits.
 // `safeeatOcrStop()` frees the reader (≈100 MB of memory) when the screen closes.
 /* global Tesseract -- defined by vendor/tesseract/tesseract.min.js once loaded */
 'use strict';
@@ -149,6 +151,18 @@
     } finally {
       report = function () {};
     }
+  };
+
+  // The server takes up to 1.5 MB of JPEG (2,000,000 characters of base64).
+  const MAX_BASE64 = 2000000;
+  window.safeeatPhotoJpeg = async function (file) {
+    const canvas = await prepare(file);
+    if (!canvas.toDataURL) throw new Error('photo-format');
+    for (const quality of [0.85, 0.7, 0.5]) {
+      const data = canvas.toDataURL('image/jpeg', quality).split(',')[1] || '';
+      if (data && data.length <= MAX_BASE64) return data;
+    }
+    throw new Error('photo-size');
   };
 
   window.safeeatOcrStop = function () {

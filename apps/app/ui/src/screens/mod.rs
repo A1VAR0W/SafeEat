@@ -1,10 +1,14 @@
 pub mod account;
 pub mod admin;
+pub mod alternatives;
 pub mod community;
 pub mod label_photo;
+pub mod offline_area;
 pub mod product;
 pub mod restaurant;
 pub mod restaurants;
+pub mod review_questions;
 pub mod saved;
 pub mod scan;
 pub mod settings;
+pub mod waiter_card;

@@ -1,15 +1,16 @@
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use safeeat_contracts::{ChainDetail, GlutenSupport, Restaurant, SupportSource};
+use safeeat_contracts::{ChainDetail, CommunityReview, GlutenSupport, Restaurant, SupportSource};
 use serde_json::json;
 
 use crate::api::{self, Failure};
 use crate::icons;
-use crate::nav::MapCenter;
-use crate::nav::{use_nav, use_session, Route};
+use crate::nav::{use_nav, use_session, MapCenter, PlaceChanged, Route};
 use crate::screens::community::{CommunityReviews, RatingCard, ShareButton};
 use crate::screens::product::FavoriteButton;
 use crate::screens::restaurants::{support_tone, RestaurantRow};
+use crate::screens::review_questions::{Answers, ReviewQuestions, ReviewWarnings};
+use crate::screens::waiter_card::WaiterCardButton;
 use crate::ui::{ErrorBox, Header, Icon, Loading};
 
 #[component]
@@ -147,6 +148,27 @@ fn host_of(url: &str) -> String {
         .to_string()
 }
 
+/// What the review says when she copies the mark from Google Maps by hand.
+const GOOGLE_NOTE: &str = "Google Maps lo indica como «Sin gluten».";
+
+/// Google Maps' route to a place (its public URL format: no key, no data taken).
+fn directions_url(r: &Restaurant) -> String {
+    match (r.latitude, r.longitude) {
+        (Some(lat), Some(lng)) => {
+            format!("https://www.google.com/maps/dir/?api=1&destination={lat},{lng}")
+        }
+        _ => r.maps_url.clone(),
+    }
+}
+
+/// The place's own page on Google Maps: menu, photos and its «Sin gluten» mark.
+fn google_maps_url(r: &Restaurant) -> String {
+    format!(
+        "https://www.google.com/maps/search/?api=1&query={}",
+        api::enc(format!("{} {}", r.name, r.address).trim())
+    )
+}
+
 #[component]
 fn PlaceHeader(item: Restaurant) -> impl IntoView {
     // A photo that does not load leaves the icon, never a broken image.
@@ -205,6 +227,23 @@ fn RestaurantDetail(
     let phone = item.phone.clone();
     let trusted = item.support_source == Some(SupportSource::TrustedCommunity);
     let reports = reports_line(&item);
+    // «He comido aquí» opens the review form and goes to it.
+    let reviewing = RwSignal::new(false);
+    let note = RwSignal::new(String::new());
+    let answers = Answers::new();
+    let show_earlier = move |r: CommunityReview| {
+        // Not over what she is already writing.
+        if !answers.any() && note.with_untracked(String::is_empty) {
+            answers.fill(&r);
+            note.set(r.note);
+        }
+    };
+    let ate_here = move |_| {
+        reviewing.set(true);
+        if let Some(form) = document().get_element_by_id(REVIEW_FORM) {
+            form.scroll_into_view();
+        }
+    };
     view! {
         <article class="stack">
             <PlaceHeader item=item.clone() />
@@ -219,9 +258,13 @@ fn RestaurantDetail(
                     {reports.map(|line| view! { <p class="verdict-note">{line}</p> })}
                 </div>
             </section>
+            {item.gluten_reports.map(|counts| view! { <ReviewWarnings counts=counts /> })}
             <nav class="actions" aria-label="Acciones">
-                <a class="action" href=item.maps_url.clone() target="_blank" rel="noopener">
+                <a class="action" href=directions_url(&item) target="_blank" rel="noopener">
                     <Icon svg=icons::NAVIGATION />"Cómo llegar"
+                </a>
+                <a class="action" href=google_maps_url(&item) target="_blank" rel="noopener">
+                    <Icon svg=icons::PIN />"Google Maps"
                 </a>
                 {phone.map(|p| view! {
                     <a class="action" href=format!("tel:{}", p.replace(' ', ""))>
@@ -237,6 +280,10 @@ fn RestaurantDetail(
                     }
                 })}
             </nav>
+            <div class="two">
+                <button class="button" on:click=ate_here><Icon svg=icons::UTENSILS />"He comido aquí"</button>
+                <WaiterCardButton />
+            </div>
             {chain.clone().map(|c| {
                 let key = c.key.clone();
                 view! {
@@ -255,23 +302,35 @@ fn RestaurantDetail(
             {(!item.evidence.is_empty()).then(|| view! {
                 <section class="card">
                     <h3 class="card-title">"¿En qué se basa?"</h3>
-                    <ul class="reasons">{item.evidence.iter().map(|e| view! { <li>{e.text.clone()}</li> }).collect_view()}</ul>
+                    <ul class="reasons">{item.evidence.iter().map(|e| view! {
+                        <li>
+                            {e.text.clone()}
+                            {e.url.clone().map(|url| view! {
+                                " "<a href=url target="_blank" rel="noopener">"Ver la página"</a>
+                            })}
+                        </li>
+                    }).collect_view()}</ul>
                 </section>
             })}
-            <ReviewForm item=item.clone() state=state saved=saved />
-            <CommunityReviews kind="restaurants" id=item.id.clone() />
+            <ReviewForm item=item.clone() state=state saved=saved open=reviewing note=note answers=answers />
+            <CommunityReviews kind="restaurants" id=item.id.clone() on_own=show_earlier />
             <RatingCard item=item.clone() state=state />
             <ShareButton kind="restaurants" id=item.id.clone() />
-            <p class="muted small source">"Esta información la aportan otros usuarios y OpenStreetMap; SafeEat no la verifica ni garantiza cómo se prepara la comida. Pregunta siempre en el local por la contaminación cruzada."</p>
+            <p class="muted small source">"Esta información viene de la web del local, de páginas de celíacos o de otros usuarios; SafeEat no la verifica ni garantiza cómo se prepara la comida. Pregunta siempre en el local por la contaminación cruzada."</p>
         </article>
     }
 }
+
+const REVIEW_FORM: &str = "review-form";
 
 #[component]
 fn ReviewForm(
     item: Restaurant,
     state: RwSignal<Option<Result<Restaurant, Failure>>>,
     saved: RwSignal<bool>,
+    open: RwSignal<bool>,
+    note: RwSignal<String>,
+    answers: Answers,
 ) -> impl IntoView {
     let session = use_session();
     let nav = use_nav();
@@ -286,8 +345,11 @@ fn ReviewForm(
                 .any(|r| matches!(r, safeeat_contracts::Role::AuthorizedCeliac))
         })
     });
-    let note = RwSignal::new(String::new());
-    let note_short = move || needs_note && note.with(|n| n.trim().chars().count() < 10);
+    // Google's mark says "options": the other two answers would contradict the note.
+    let from_google = move || note.with(|n| n == GOOGLE_NOTE);
+    let changed = expect_context::<PlaceChanged>().0;
+    let note_short =
+        move || needs_note && !answers.any() && note.with(|n| n.trim().chars().count() < 10);
     let in_chain = item.chain.is_some();
     let scope = RwSignal::new("local");
     let busy = RwSignal::new(false);
@@ -301,16 +363,20 @@ fn ReviewForm(
         error.set(None);
         saved.set(false);
         spawn_local(async move {
-            let body = json!({
+            let mut body = json!({
                 "support": support.as_str(),
                 "scope": scope.get_untracked(),
                 "note": note.get_untracked().trim(),
             });
+            answers.write(&mut body);
             let path = format!("/restaurants/{}/gluten-report", api::enc(&id.get_value()));
             let result = api::send::<Restaurant>("POST", &path, Some(body)).await;
             busy.try_set(false);
             match result {
                 Ok(r) => {
+                    if let Some(tell) = changed.get_value() {
+                        tell.run(r.clone());
+                    }
                     saved.try_set(true);
                     state.try_set(Some(Ok(r)));
                 }
@@ -321,8 +387,8 @@ fn ReviewForm(
         });
     };
     view! {
-        <details class="card fold" prop:open=move || saved.get() || error.with(Option::is_some)>
-            <summary class="card-title">"¿Has comido aquí? Cuenta qué comprobaste"</summary>
+        <details id=REVIEW_FORM class="card fold" prop:open=move || open.get() || saved.get() || error.with(Option::is_some)>
+            <summary class="card-title">"¿Has comido aquí? Cuéntalo"</summary>
             {if session.0.with(Option::is_none) {
                 view! {
                     <p class="muted">"Inicia sesión para contar tu experiencia."</p>
@@ -338,29 +404,33 @@ fn ReviewForm(
                                 class:active=move || scope.get() == "chain" on:click=move |_| scope.set("chain")>"Toda la cadena"</button>
                         </div>
                     })}
-                    <label class="label" for="review-note">"¿Qué has comprobado?"</label>
+                    <ReviewQuestions answers=answers />
+                    <label class="label" for="review-note">"¿Algo más?"</label>
                     <textarea
                         id="review-note"
                         class="input textarea"
                         rows="3"
                         maxlength="500"
-                        placeholder="Ej.: carta sin gluten, cocinan aparte, preguntamos al camarero…"
+                        placeholder="Ej.: tienen pan sin gluten y carta aparte"
                         prop:value=move || note.get()
                         on:input=move |ev| note.set(event_target_value(&ev))
                         aria-describedby="review-note-hint"
                     ></textarea>
+                    <button type="button" class="chip" on:click=move |_| note.set(GOOGLE_NOTE.into())>
+                        "Lo pone en Google Maps"
+                    </button>
                     <p id="review-note-hint" class="muted small">
-                        {move || if note_short() { "Escribe al menos 10 caracteres y elige una opción." } else { "Elige una opción para guardar tu revisión." }}
+                        {move || if note_short() { "Contesta alguna pregunta o escribe al menos 10 caracteres." } else { "Elige una opción para guardar tu reseña." }}
                     </p>
                     <div class="stack-tight">
-                        <button class="button safe" disabled=move || busy.get() || note_short() on:click=move |_| send(GlutenSupport::DedicatedGlutenFree)>"Todo es sin gluten"</button>
+                        <button class="button safe" disabled=move || busy.get() || note_short() || from_google() on:click=move |_| send(GlutenSupport::DedicatedGlutenFree)>"Todo es sin gluten"</button>
                         <button class="button safe-soft" disabled=move || busy.get() || note_short() on:click=move |_| send(GlutenSupport::GlutenFreeOptions)>"Tiene opciones sin gluten"</button>
-                        <button class="button danger" disabled=move || busy.get() || note_short() on:click=move |_| send(GlutenSupport::NoGlutenFreeOptions)>"No tiene opciones sin gluten"</button>
+                        <button class="button danger" disabled=move || busy.get() || note_short() || from_google() on:click=move |_| send(GlutenSupport::NoGlutenFreeOptions)>"No tiene opciones sin gluten"</button>
                     </div>
                 }.into_any()
             }}
             <Show when=move || saved.get()>
-                <p class="field-ok" role="status">"Gracias, tu revisión se ha guardado."</p>
+                <p class="field-ok" role="status">"Gracias, tu reseña se ha guardado."</p>
             </Show>
             {move || error.get().map(|text| view! { <ErrorBox message=text /> })}
         </details>
@@ -471,6 +541,16 @@ mod tests {
             reports_line(&mixed).unwrap(),
             "3 revisiones de usuarios: 2 que tiene opciones · 1 que no tiene opciones"
         );
+    }
+
+    #[test]
+    fn directions_go_to_the_exact_point() {
+        let known = place(serde_json::json!({"latitude": 40.4, "longitude": -3.7}));
+        assert_eq!(
+            directions_url(&known),
+            "https://www.google.com/maps/dir/?api=1&destination=40.4,-3.7"
+        );
+        assert_eq!(directions_url(&place(serde_json::json!({}))), "https://m");
     }
 
     #[test]

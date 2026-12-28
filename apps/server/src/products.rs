@@ -12,8 +12,9 @@ use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use base64::Engine as _;
 use safeeat_contracts::{
-    Certification, EvidenceSource, Freshness, GlutenStatus, InformationSource, Items,
-    NutritionInput, PersonalVerdict, Product, ProductReportCounts, Reason, VerdictValue,
+    Assessment, Certification, EvidenceSource, Freshness, GlutenStatus, InformationSource, Items,
+    LabelReading, NutritionInput, PersonalVerdict, Product, ProductReportCounts, Reason,
+    VerdictValue,
 };
 use safeeat_gluten_engine::{
     analyze, provenance, score_nutrition, Alternative, AlternativeKind, Analysis, Context,
@@ -25,7 +26,7 @@ use uuid::Uuid;
 
 use crate::ai_check;
 use crate::error::{ApiError, ApiResult};
-use crate::extract::{AuthUser, JsonBody, MaybeUser, QueryMap};
+use crate::extract::{is_trusted, AuthUser, JsonBody, MaybeUser, QueryMap};
 use crate::metrics;
 use crate::permissions::review_note;
 use crate::providers::food_data_central::enriched_barcode;
@@ -38,7 +39,15 @@ use crate::util::{self, now_iso};
 
 const SEARCH_LIMIT: Limit = per_minute("product-search", 15);
 const REPORT_LIMIT: Limit = per_hour("product-report", 8);
-const PHOTO_LIMIT: Limit = per_hour("ingredients-photo", 6);
+/// A shopping trip: one photo for each product nobody has stored yet.
+const PHOTO_LIMIT: Limit = per_hour("ingredients-photo", 30);
+/// By address, so it also stops callers who are not signed in; wide enough not to spend
+/// the turns of a trusted account behind the same address.
+const LABEL_LIMIT: Limit = per_hour("label-reading", 120);
+/// By account: each reading spends the ChatGPT plan logged in on the server.
+const LABELS_PER_HOUR: u32 = 30;
+/// What the reader writes where it could not read.
+const UNREAD_MARK: &str = "[ilegible]";
 const VERDICT_LIMIT: Limit = per_hour("product-verdict", 60);
 const COMMUNITY_SOURCE: &str = "Comunidad SafeEat";
 
@@ -810,20 +819,26 @@ fn enrich_previews(state: &AppState, items: &[Product]) {
     load_in_background(state, codes, "search preview not enriched");
 }
 
-/// Saved products refreshed per list when they were analysed by older rules.
+/// Saved products refreshed in the background per list.
 const REFRESH_PER_LIST: usize = 5;
 
 /// Saved products (favourites, verdicts) analysed by older rules, e.g. after an engine
 /// update: they are shown as old data (never green), so fetch them again in the
 /// background, within the provider budget, and the next list shows the new analysis.
+/// Then the ones nobody has opened for a week, oldest first: that is how a change of
+/// ingredients is noticed without opening them.
 pub fn refresh_outdated(state: &AppState, items: &[Product]) {
     load_in_background(state, outdated_codes(items), "saved product not refreshed");
 }
 
 fn outdated_codes(items: &[Product]) -> Vec<String> {
-    items
+    let mut old: Vec<&Product> = items
         .iter()
-        .filter(|p| !p.user_created && p.source != COMMUNITY_SOURCE && outdated(p))
+        .filter(|p| !p.user_created && p.source != COMMUNITY_SOURCE)
+        .filter(|p| outdated(p) || cache_freshness(&p.fetched_at) == Freshness::Outdated)
+        .collect();
+    old.sort_by_key(|p| (!outdated(p), p.fetched_at.clone()));
+    old.into_iter()
         .filter_map(|p| p.barcode.clone())
         .take(REFRESH_PER_LIST)
         .collect()
@@ -1022,6 +1037,23 @@ async fn search(
     Ok(Json(Items { items: views }))
 }
 
+/// The rules' answer on the text of a label photo, however it was read.
+fn label_assessment(text: &str, reviewed: bool) -> Assessment {
+    timed(|| {
+        analyze(
+            &GlutenInput {
+                ingredients: Some(text.to_string()),
+                source: "Etiqueta revisada por el usuario".into(),
+                origin: Some(Origin::Ocr),
+                reviewed: Some(reviewed),
+                ..Default::default()
+            },
+            Context::default(),
+        )
+    })
+    .assessment
+}
+
 async fn analyze_text(
     State(state): State<AppState>,
     auth: AuthUser,
@@ -1033,7 +1065,9 @@ async fn analyze_text(
         None => "Etiqueta escaneada".into(),
     };
     let text = util::trimmed(util::req_str(object, "text")?, 3, 12000)?;
-    let reviewed = util::opt_bool(object, "reviewed")?.unwrap_or(false);
+    // A text with parts nobody could read is not a checked one, whatever the app says.
+    let reviewed = util::opt_bool(object, "reviewed")?.unwrap_or(false)
+        && !text.to_lowercase().contains(UNREAD_MARK);
     let item = Product {
         id: Uuid::new_v4().to_string(),
         barcode: None,
@@ -1045,19 +1079,7 @@ async fn analyze_text(
         community_contribution: false,
         gluten_reports: None,
         verified_gluten_reports: None,
-        assessment: timed(|| {
-            analyze(
-                &GlutenInput {
-                    ingredients: Some(text.clone()),
-                    source: "Etiqueta revisada por el usuario".into(),
-                    origin: Some(Origin::Ocr),
-                    reviewed: Some(reviewed),
-                    ..Default::default()
-                },
-                Context::default(),
-            )
-        })
-        .assessment,
+        assessment: label_assessment(&text, reviewed),
         ingredients: Some(text),
         nutrition: NutritionInput::default(),
         quality: score_nutrition(&NutritionInput::default()),
@@ -1084,6 +1106,54 @@ async fn analyze_text(
         .execute(&state.db)
         .await?;
     Ok((StatusCode::CREATED, Json(item)).into_response())
+}
+
+/// Reads a label photo with ChatGPT and gives the rules' first answer on the copy. The
+/// photo is not stored. Trusted accounts only: anyone can register, and each photo is
+/// sent with one person's ChatGPT login.
+async fn read_label(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    JsonBody(body): JsonBody,
+) -> ApiResult<Json<LabelReading>> {
+    let object = util::strict_object(&body, &["imageBase64"])?;
+    let encoded = util::req_str(object, "imageBase64")?;
+    util::bounded(encoded, 100, 2_000_000)?;
+    if !is_trusted(&state, auth.id).await? {
+        return Err(ApiError::new(
+            403,
+            "FORBIDDEN",
+            "La lectura con ChatGPT solo está disponible para cuentas de confianza.",
+        ));
+    }
+    // By account too: the route's limit goes by network address.
+    if let Some(seconds) = state.limiter.wait(
+        &format!("label-photo:{}", auth.id),
+        std::net::IpAddr::from([0, 0, 0, 0]),
+        LABELS_PER_HOUR,
+        std::time::Duration::from_secs(3600),
+    ) {
+        return Err(ApiError::rate_limited_for(seconds));
+    }
+    let reader = state
+        .label_reader
+        .as_ref()
+        .ok_or_else(ApiError::provider_unavailable)?;
+    // Re-encoded: upright, bounded and without the camera's metadata (place, phone).
+    let _turn = reader.turn().ok_or_else(ApiError::provider_unavailable)?;
+    let photo = normalize_async(decode_jpeg(encoded)?, 2000, 85).await?;
+    let reading = reader.read(photo).await.map_err(|error| {
+        tracing::warn!(error = format!("{error:#}"), "label reader failed");
+        ApiError::provider_unavailable()
+    })?;
+    let assessment = label_assessment(&reading.text, false);
+    Ok(Json(LabelReading {
+        readable: reading.readable,
+        complete: reading.complete,
+        text: reading.text,
+        gluten_words: reading.gluten_words,
+        assessment,
+    }))
 }
 
 async fn product(
@@ -1380,6 +1450,12 @@ pub fn routes(state: &AppState) -> Router<AppState> {
             get(search).route_layer(limit(state, SEARCH_LIMIT)),
         )
         .route("/api/v1/products/analyze-text", post(analyze_text))
+        .route(
+            "/api/v1/products/read-label",
+            post(read_label)
+                .route_layer(limit(state, LABEL_LIMIT))
+                .layer(photo_body()),
+        )
         .route("/api/v1/products/verdicts", get(my_verdicts))
         .route("/api/v1/products/{id}", get(product))
         .route(
@@ -1834,14 +1910,20 @@ mod tests {
         let mut old = with_status("Riz, sucre.", Some("sin gluten"));
         old.barcode = Some("8410000000001".into());
         old.assessment.engine_version = "1.2.0+rules.2026.11.13".into();
+        let days_ago = |d: i64| (chrono::Utc::now() - chrono::Duration::days(d)).to_rfc3339();
+        old.fetched_at = days_ago(1);
         let mut current = old.clone();
         current.barcode = Some("8410000000002".into());
         current.assessment.engine_version = safeeat_gluten_engine::ENGINE_VERSION.into();
+        // Current rules, but nobody has looked at it for a month.
+        let mut forgotten = current.clone();
+        forgotten.barcode = Some("8410000000004".into());
+        forgotten.fetched_at = days_ago(30);
         let mut mine = old.clone();
         mine.barcode = Some("8410000000003".into());
         mine.user_created = true;
-        let codes = outdated_codes(&[old.clone(), current, mine]);
-        assert_eq!(codes, vec!["8410000000001".to_string()]);
+        let codes = outdated_codes(&[forgotten, old.clone(), current, mine]);
+        assert_eq!(codes, ["8410000000001", "8410000000004"]);
         let many: Vec<Product> = (0..20).map(|_| old.clone()).collect();
         assert_eq!(outdated_codes(&many).len(), REFRESH_PER_LIST);
     }

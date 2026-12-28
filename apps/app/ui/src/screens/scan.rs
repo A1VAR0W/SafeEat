@@ -4,9 +4,11 @@ use safeeat_contracts::{AiOutcome, GlutenStatus, Items, Product};
 use serde::{Deserialize, Serialize};
 
 use crate::api;
+use crate::changes::Changed;
 use crate::history::{self, RecentProduct};
 use crate::icons;
 use crate::nav::{use_nav, use_session, Route, Scanning};
+use crate::screens::community::ShareButton;
 use crate::ui::{Empty, ErrorBox, Icon, Loading, ProductRow};
 
 #[derive(Serialize)]
@@ -159,6 +161,7 @@ pub fn ScanScreen() -> impl IntoView {
             </button>
         </header>
         <section class="stack">
+            <SavedChanges />
             <button class="scan-cta" on:click=scan disabled=move || scanning.get()>
                 <span class="scan-cta-icon" inner_html=icons::SCAN></span>
                 <span class="scan-cta-text">
@@ -196,12 +199,23 @@ pub fn ScanScreen() -> impl IntoView {
                 <button
                     type="button"
                     class="action-tile wide"
-                    on:click=move |_| nav.push(Route::LabelPhoto)
+                    on:click=move |_| nav.push(Route::LabelPhoto(None))
                 >
                     <span class="action-tile-icon" inner_html=icons::CAMERA></span>
                     <span class="action-tile-text">
                         <strong>"Foto de los ingredientes"</strong>
-                        <span>"Sin código o sin datos: se lee en tu móvil"</span>
+                        <span>"Sin código o sin datos: lee la etiqueta"</span>
+                    </span>
+                </button>
+                <button
+                    type="button"
+                    class="action-tile wide"
+                    on:click=move |_| nav.push(Route::WaiterCard)
+                >
+                    <span class="action-tile-icon" inner_html=icons::LANGUAGES></span>
+                    <span class="action-tile-text">
+                        <strong>"Tarjeta para el restaurante"</strong>
+                        <span>"Explica la celiaquía en 7 idiomas"</span>
                     </span>
                 </button>
             </div>
@@ -233,7 +247,28 @@ pub fn ScanScreen() -> impl IntoView {
                 <ProductSearch searches=searches />
             </Show>
             <RecentProducts searches=searches />
+            <ShareButton kind="app" label="Invitar a otra persona celíaca" />
         </section>
+    }
+}
+
+/// Her saved products whose ingredients (or gluten answer) have changed.
+#[component]
+fn SavedChanges() -> impl IntoView {
+    let nav = use_nav();
+    let changed = expect_context::<Changed>().0;
+    view! {
+        <Show when=move || changed.with(|c| !c.is_empty())>
+            <div class="notice tone-caution" role="status">
+                <Icon svg=icons::ALERT />
+                <div class="notice-body">
+                    <p><strong>"Ha cambiado algo en tus productos guardados. Revísalos antes de comerlos:"</strong></p>
+                    {move || changed.get().into_iter().map(|p| view! {
+                        <button class="button ghost small" on:click=move |_| nav.push(Route::Product(p.id.clone()))>{p.name.clone()}</button>
+                    }).collect_view()}
+                </div>
+            </div>
+        </Show>
     }
 }
 
@@ -250,20 +285,29 @@ fn still_checking(p: &Product) -> bool {
                 .any(|r| r.code == "SEARCH_PREVIEW"))
 }
 
+/// Search by name. With `initial` it starts with that search, only among the products
+/// declared gluten free.
 #[component]
-fn ProductSearch(searches: RwSignal<Vec<String>>) -> impl IntoView {
-    let text = RwSignal::new(String::new());
-    let only_free = RwSignal::new(false);
+pub fn ProductSearch(
+    searches: RwSignal<Vec<String>>,
+    #[prop(optional, into)] initial: Option<String>,
+) -> impl IntoView {
+    let started = initial.is_some();
+    let text = RwSignal::new(initial.unwrap_or_default());
+    let only_free = RwSignal::new(started);
     // Her own SAFE verdicts: a separate filter, never mixed into the declared one.
     let only_mine = RwSignal::new(false);
     let signed_in = use_session().0;
     let results = RwSignal::new(None::<Result<Vec<Product>, api::Failure>>);
     let loading = RwSignal::new(false);
+    // The filtered list may still grow (see `fetch_results`).
+    let completing = RwSignal::new(false);
     // Each search gets a number; late answers of older searches are ignored.
     let generation = StoredValue::new(0u32);
     let input = NodeRef::<leptos::html::Input>::new();
     Effect::new(move |_| {
-        if let Some(el) = input.get() {
+        // A search already made shows its results, not the keyboard.
+        if let (Some(el), false) = (input.get(), started) {
             let _ = el.focus();
         }
     });
@@ -278,6 +322,7 @@ fn ProductSearch(searches: RwSignal<Vec<String>>) -> impl IntoView {
         generation: StoredValue<u32>,
         results: RwSignal<Option<Result<Vec<Product>, api::Failure>>>,
         loading: RwSignal<bool>,
+        completing: RwSignal<bool>,
     ) {
         spawn_local(async move {
             let path = format!(
@@ -295,12 +340,15 @@ fn ProductSearch(searches: RwSignal<Vec<String>>) -> impl IntoView {
             if round > 0 && result.is_err() {
                 return;
             }
-            let waiting = result
-                .as_ref()
-                .is_ok_and(|items| items.iter().any(still_checking));
+            // With the filter on, the ones still being checked are not in the list.
+            let waiting = round < REFRESH_ROUNDS
+                && result
+                    .as_ref()
+                    .is_ok_and(|items| free || items.iter().any(still_checking));
+            completing.try_set(free && waiting);
             results.try_set(Some(result));
             loading.try_set(false);
-            if waiting && round < REFRESH_ROUNDS {
+            if waiting {
                 set_timeout(
                     move || {
                         fetch_results(
@@ -311,6 +359,7 @@ fn ProductSearch(searches: RwSignal<Vec<String>>) -> impl IntoView {
                             generation,
                             results,
                             loading,
+                            completing,
                         )
                     },
                     std::time::Duration::from_secs(REFRESH_SECS),
@@ -319,13 +368,16 @@ fn ProductSearch(searches: RwSignal<Vec<String>>) -> impl IntoView {
         });
     }
     let fetch_results = move |q: String, filters: (bool, bool), ticket: u32, round: u8| {
-        fetch_results(q, filters, ticket, round, generation, results, loading)
+        fetch_results(
+            q, filters, ticket, round, generation, results, loading, completing,
+        )
     };
 
     let run = move || {
         let q = text.get_untracked().trim().to_string();
         if q.chars().count() < 2 {
             results.set(None);
+            completing.set(false);
             return;
         }
         history::remember_search(&q);
@@ -336,6 +388,9 @@ fn ProductSearch(searches: RwSignal<Vec<String>>) -> impl IntoView {
         let filters = (only_free.get_untracked(), only_mine.get_untracked());
         fetch_results(q, filters, ticket, 0);
     };
+    if started {
+        run();
+    }
 
     view! {
         <form id="name-panel" class="card form-row" role="search" on:submit=move |ev| { ev.prevent_default(); run(); }>
@@ -388,6 +443,7 @@ fn ProductSearch(searches: RwSignal<Vec<String>>) -> impl IntoView {
         {move || match results.get() {
             None => ().into_any(),
             Some(Err(e)) => view! { <ErrorBox message=e.message /> }.into_any(),
+            Some(Ok(items)) if items.is_empty() && completing.get() => ().into_any(),
             Some(Ok(items)) if items.is_empty() => view! {
                 <Empty title="Sin resultados" text="Prueba con otro nombre o escanea el código." />
             }.into_any(),
@@ -397,6 +453,9 @@ fn ProductSearch(searches: RwSignal<Vec<String>>) -> impl IntoView {
                 </ul>
             }.into_any(),
         }}
+        <Show when=move || completing.get()>
+            <p class="muted small" role="status">"Comprobando más productos…"</p>
+        </Show>
     }
 }
 

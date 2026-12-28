@@ -193,7 +193,7 @@ async fn reviews(
         "p.data->>'name',r.product_id"
     };
     let sql = format!(
-        r#"SELECT to_jsonb(x) FROM (SELECT r.id,r.revision,r.{resource} AS "resourceId",r.{status} AS status,r.note,
+        r#"SELECT to_jsonb(x) FROM (SELECT r.id,r.revision,r.{resource} AS "resourceId",r.{status} AS status,{note} AS note,
           {updated} AS "updatedAt",{revoked_at} AS "revokedAt",r.revocation_reason AS "revocationReason",
           u.id AS "authorId",u.email AS "authorEmail",concat_ws(' ',u.first_name,u.last_name) AS "authorName",
           {verified} AS "verifiedAt",
@@ -208,6 +208,15 @@ async fn reviews(
          AND ($1='' OR position(lower($1) in lower(concat_ws(' ',u.email,u.first_name,r.note,{searchable})))>0
          OR (restaurant_brand_name($1)<>'' AND position(restaurant_brand_name($1) in restaurant_brand_name(concat_ws(' ',u.email,u.first_name,r.note,{searchable})))>0))
          AND ($2::uuid IS NULL OR r.id>$2) ORDER BY r.id LIMIT 21) x"#,
+        // A quick review may have answers and no text: the moderator reads both.
+        note = if restaurant {
+            "concat_ws(' · ',NULLIF(r.note,''),CASE WHEN r.felt_ill THEN 'Dice que le sentó mal' END,
+             CASE r.separate_fryer WHEN true THEN 'Freidora aparte: sí' WHEN false THEN 'Freidora aparte: no' END,
+             CASE r.separate_kitchen WHEN true THEN 'Cocina aparte: sí' WHEN false THEN 'Cocina aparte: no' END,
+             CASE r.staff_aware WHEN true THEN 'El personal sabía del tema: sí' WHEN false THEN 'El personal sabía del tema: no' END)"
+        } else {
+            "r.note"
+        },
         updated = sql_iso("r.updated_at"),
         revoked_at = sql_iso("r.revoked_at"),
         verified = sql_iso("COALESCE(manual.confirmed_at,CASE WHEN authorized.authorized_at IS NOT NULL THEN GREATEST(r.updated_at,authorized.authorized_at) END)"),

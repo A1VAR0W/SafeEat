@@ -20,8 +20,6 @@ use crate::util::{now_iso, safe_http_url};
 
 const FOOD_TYPES: &str = "restaurant|cafe|fast_food|bar|pub|food_court|biergarten";
 static FOOD_TYPE: Lazy<Regex> = Lazy::new(|| Regex::new(&format!("^({FOOD_TYPES})$")).unwrap());
-static GLUTEN_NAME: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"(?i)sin\s+gluten|gluten\s*free|celi[a-záí]+").unwrap());
 static BROAD: Lazy<Regex> =
     Lazy::new(|| Regex::new(r"(?i)^(restaurantes?|cerca de m[ií])$").unwrap());
 static WIKIDATA: Lazy<Regex> = Lazy::new(|| Regex::new(r"^Q\d+$").unwrap());
@@ -36,7 +34,6 @@ pub struct RestaurantSearch {
     pub query: String,
     pub latitude: Option<f64>,
     pub longitude: Option<f64>,
-    pub gluten_free: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -135,15 +132,6 @@ pub fn distance_km(a: (f64, f64), b: (f64, f64)) -> f64 {
     12742.0 * v.sqrt().atan2((1.0 - v).sqrt())
 }
 
-pub fn gluten_from_tag(tag: Option<&str>) -> GlutenSupport {
-    match tag {
-        Some("only") => GlutenSupport::DedicatedGlutenFree,
-        Some("yes") => GlutenSupport::GlutenFreeOptions,
-        Some("no") => GlutenSupport::NoGlutenFreeOptions,
-        _ => GlutenSupport::Unknown,
-    }
-}
-
 struct Input<'a> {
     kind: &'a str,
     id: i64,
@@ -152,7 +140,6 @@ struct Input<'a> {
     lat: Option<f64>,
     lon: Option<f64>,
     tags: Option<&'a HashMap<String, String>>,
-    gluten_name_match: bool,
 }
 
 fn restaurant(input: Input) -> Restaurant {
@@ -162,17 +149,6 @@ fn restaurant(input: Input) -> Restaurant {
             .and_then(|t| t.get(k))
             .map(String::as_str)
             .filter(|v| !v.is_empty())
-    };
-    let support = gluten_from_tag(tag("diet:gluten_free"));
-    let text = if input.gluten_name_match {
-        "El nombre de la ficha menciona opciones sin gluten. Confirma ingredientes y contaminación cruzada con el establecimiento."
-    } else {
-        match support {
-            GlutenSupport::DedicatedGlutenFree => "La ficha indica que el local ofrece prácticamente todo sin gluten. Confirma la preparación antes de acudir.",
-            GlutenSupport::GlutenFreeOptions => "La ficha indica opciones sin gluten. Confirma ingredientes y contaminación cruzada.",
-            GlutenSupport::NoGlutenFreeOptions => "La ficha indica que no ofrece opciones sin gluten.",
-            GlutenSupport::Unknown => "Aún no hay información sobre opciones sin gluten.",
-        }
     };
     let wikidata = tag("brand:wikidata").filter(|v| WIKIDATA.is_match(v));
     Restaurant {
@@ -192,12 +168,10 @@ fn restaurant(input: Input) -> Restaurant {
             .or_else(|| tag("contact:phone"))
             .map(str::to_string),
         maps_url: format!("https://www.openstreetmap.org/{}/{}", input.kind, input.id),
-        gluten_support: support,
-        support_source: Some(if support == GlutenSupport::Unknown {
-            SupportSource::Insufficient
-        } else {
-            SupportSource::OpenStreetMap
-        }),
+        // Its `diet:gluten_free` tag is not used: few places have it and it is out of date.
+        gluten_support: GlutenSupport::Unknown,
+        support_source: Some(SupportSource::Insufficient),
+        comments: false,
         community_created: None,
         review_group: None,
         rating: None,
@@ -205,7 +179,7 @@ fn restaurant(input: Input) -> Restaurant {
         evidence: vec![Evidence {
             source: "OpenStreetMap".into(),
             kind: EvidenceKind::Uncertainty,
-            text: text.into(),
+            text: "Aún no hay información sobre opciones sin gluten.".into(),
             url: None,
         }],
         source: "OpenStreetMap · ODbL".into(),
@@ -220,9 +194,9 @@ fn restaurant(input: Input) -> Restaurant {
     }
 }
 
-fn from_feature(f: &Feature, gluten_name_match: bool) -> Option<Restaurant> {
+fn from_feature(f: &Feature) -> Option<Restaurant> {
     let name = f.name.clone()?;
-    if !f.is_food() || (gluten_name_match && !GLUTEN_NAME.is_match(&name)) {
+    if !f.is_food() {
         return None;
     }
     Some(restaurant(Input {
@@ -233,7 +207,6 @@ fn from_feature(f: &Feature, gluten_name_match: bool) -> Option<Restaurant> {
         lat: Some(f.lat),
         lon: Some(f.lon),
         tags: None,
-        gluten_name_match,
     }))
 }
 
@@ -299,7 +272,6 @@ fn element_restaurant(e: &Element) -> Option<Restaurant> {
         lat: e.lat,
         lon: e.lon,
         tags: Some(&e.tags),
-        gluten_name_match: false,
     }))
 }
 
@@ -413,22 +385,10 @@ impl OpenStreetMap {
         Ok(self.suggestions.put(key, items))
     }
 
-    async fn nearby(
-        &self,
-        lat: f64,
-        lon: f64,
-        gluten_free: bool,
-    ) -> Result<Vec<Restaurant>, ApiError> {
+    async fn nearby(&self, lat: f64, lon: f64) -> Result<Vec<Restaurant>, ApiError> {
         self.budget.take()?;
-        let tag = if gluten_free {
-            r#"["diet:gluten_free"~"^(yes|only|limited)$"]"#
-        } else {
-            ""
-        };
-        let radius = if gluten_free { 4000 } else { 1800 };
         let q = format!(
-            r#"[out:json][timeout:7];nwr[amenity~"^({FOOD_TYPES})$"]{tag}(around:{radius},{lat},{lon});out center {};"#,
-            if gluten_free { 60 } else { 50 }
+            r#"[out:json][timeout:7];nwr[amenity~"^({FOOD_TYPES})$"](around:1800,{lat},{lon});out center 50;"#
         );
         let request = self
             .http
@@ -438,34 +398,9 @@ impl OpenStreetMap {
         Ok(elements.iter().filter_map(element_restaurant).collect())
     }
 
-    async fn nearby_with_fallback(
-        &self,
-        lat: f64,
-        lon: f64,
-        gluten_free: bool,
-    ) -> Result<Vec<Restaurant>, ApiError> {
-        match self.nearby(lat, lon, gluten_free).await {
+    async fn nearby_with_fallback(&self, lat: f64, lon: f64) -> Result<Vec<Restaurant>, ApiError> {
+        match self.nearby(lat, lon).await {
             Ok(items) => Ok(items),
-            Err(_) if gluten_free => {
-                let mut seen = HashSet::new();
-                let mut out = Vec::new();
-                for q in ["sin gluten", "gluten free", "celiaco"] {
-                    for f in self
-                        .photon(q, 30, Some((lat, lon)), Duration::from_secs(8))
-                        .await?
-                    {
-                        if let Some(item) = from_feature(&f, true) {
-                            if distance_km((lat, lon), (f.lat, f.lon)) <= 25.0
-                                && seen.insert(item.id.clone())
-                            {
-                                out.push(item);
-                            }
-                        }
-                    }
-                }
-                out.truncate(30);
-                Ok(out)
-            }
             Err(_) => {
                 let found = self
                     .photon("restaurantes", 50, Some((lat, lon)), Duration::from_secs(8))
@@ -473,8 +408,7 @@ impl OpenStreetMap {
                 Ok(found
                     .iter()
                     .filter_map(|f| {
-                        from_feature(f, false)
-                            .filter(|_| distance_km((lat, lon), (f.lat, f.lon)) <= 25.0)
+                        from_feature(f).filter(|_| distance_km((lat, lon), (f.lat, f.lon)) <= 25.0)
                     })
                     .take(50)
                     .collect())
@@ -484,11 +418,10 @@ impl OpenStreetMap {
 
     pub async fn search(&self, params: &RestaurantSearch) -> Result<Vec<Restaurant>, ApiError> {
         let key = format!(
-            "search:{}:{:?}:{:?}:{}",
+            "search:{}:{:?}:{:?}",
             params.query.to_lowercase(),
             params.latitude,
-            params.longitude,
-            params.gluten_free
+            params.longitude
         );
         if let Some(old) = self.restaurants.get(&key) {
             return Ok(old);
@@ -496,9 +429,7 @@ impl OpenStreetMap {
         let location = params.latitude.zip(params.longitude);
         if let Some((lat, lon)) = location {
             if is_broad_query(&params.query) {
-                let items = self
-                    .nearby_with_fallback(lat, lon, params.gluten_free)
-                    .await?;
+                let items = self.nearby_with_fallback(lat, lon).await?;
                 return Ok(self.restaurants.put(key, items));
             }
         }
@@ -515,9 +446,7 @@ impl OpenStreetMap {
                 .iter()
                 .find(|f| matches_place(f) && !f.is_food_amenity())
             {
-                let items = self
-                    .nearby_with_fallback(place.lat, place.lon, params.gluten_free)
-                    .await?;
+                let items = self.nearby_with_fallback(place.lat, place.lon).await?;
                 return Ok(self.restaurants.put(key, items));
             }
         }
@@ -525,7 +454,7 @@ impl OpenStreetMap {
             .photon(&params.query, 20, location, Duration::from_secs(8))
             .await?
             .iter()
-            .filter_map(|f| from_feature(f, false))
+            .filter_map(from_feature)
             .collect();
         if !places.is_empty() {
             return Ok(self.restaurants.put(key, places));
@@ -534,10 +463,7 @@ impl OpenStreetMap {
             .photon(&params.query, 5, None, Duration::from_secs(8))
             .await?;
         let items = match locations.iter().find(|f| matches_place(f)) {
-            Some(place) => {
-                self.nearby_with_fallback(place.lat, place.lon, params.gluten_free)
-                    .await?
-            }
+            Some(place) => self.nearby_with_fallback(place.lat, place.lon).await?,
             None => vec![],
         };
         Ok(self.restaurants.put(key, items))

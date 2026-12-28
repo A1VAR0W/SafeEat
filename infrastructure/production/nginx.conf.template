@@ -18,6 +18,8 @@ server {
     # Do not retain private share tokens or search terms in proxy access logs.
     access_log off;
     location /api/ {
+        # Label photos; the API sets the exact limit of each route.
+        client_max_body_size 3m;
         proxy_pass http://127.0.0.1:4100;
         proxy_set_header Host $host;
         proxy_set_header X-Forwarded-Proto $scheme;
