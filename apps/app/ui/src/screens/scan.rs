@@ -8,7 +8,6 @@ use crate::changes::Changed;
 use crate::history::{self, RecentProduct};
 use crate::icons;
 use crate::nav::{use_nav, use_session, Route, Scanning};
-use crate::screens::community::ShareButton;
 use crate::ui::{Empty, ErrorBox, Icon, Loading, ProductRow};
 
 #[derive(Serialize)]
@@ -39,13 +38,6 @@ struct Scanned {
 #[derive(Serialize)]
 struct NoArgs {}
 
-/// Which of the two big buttons under «Escanear» is open.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Mode {
-    Code,
-    Name,
-}
-
 /// Only digits, 8/12/13/14 long, like the server validates.
 fn valid_code(code: &str) -> bool {
     matches!(code.len(), 8 | 12 | 13 | 14) && code.bytes().all(|b| b.is_ascii_digit())
@@ -59,19 +51,6 @@ pub fn ScanScreen() -> impl IntoView {
     let searches = RwSignal::new(history::recent_searches());
     let scan_state = expect_context::<Scanning>();
     let scanning = scan_state.0;
-    let code = RwSignal::new(String::new());
-    let code_error = RwSignal::new(None::<&'static str>);
-    let mode = RwSignal::new(None::<Mode>);
-    let toggle =
-        move |m: Mode| mode.update(|current| *current = (*current != Some(m)).then_some(m));
-    let code_input = NodeRef::<leptos::html::Input>::new();
-    // Opening «Escribir código» goes straight to the keyboard.
-    Effect::new(move |_| {
-        if let Some(input) = code_input.get() {
-            let _ = input.focus();
-        }
-    });
-
     let scan = move |_| {
         if scanning.get_untracked() {
             return;
@@ -86,7 +65,7 @@ pub fn ScanScreen() -> impl IntoView {
             let denied = matches!(&permission, Ok(v) if v["camera"].as_str() == Some("denied"));
             if denied {
                 scan_error.try_set(Some(
-                    "SafeEat no tiene permiso para usar la cámara. Actívalo en los ajustes del móvil o escribe el código abajo."
+                    "SafeEat no tiene permiso para usar la cámara. Actívalo en los ajustes del móvil o escribe el código en el buscador."
                         .into(),
                 ));
                 scanning.set(false);
@@ -123,25 +102,12 @@ pub fn ScanScreen() -> impl IntoView {
                     web_sys::console::warn_1(&format!("scan: {}", e.message).into());
                     nav.drop_history_entry();
                     scan_error.try_set(Some(
-                        "No se pudo abrir la cámara. Escribe el código de barras abajo.".into(),
+                        "No se pudo abrir la cámara. Escribe el código de barras en el buscador."
+                            .into(),
                     ));
                 }
             }
         });
-    };
-
-    let open_code = move || {
-        let value: String = code
-            .get_untracked()
-            .chars()
-            .filter(char::is_ascii_digit)
-            .collect();
-        if valid_code(&value) {
-            code_error.set(None);
-            nav.push(Route::Product(value));
-        } else {
-            code_error.set(Some("El código tiene 8, 12 o 13 números."));
-        }
     };
 
     view! {
@@ -166,88 +132,20 @@ pub fn ScanScreen() -> impl IntoView {
                 <span class="scan-cta-icon" inner_html=icons::SCAN></span>
                 <span class="scan-cta-text">
                     <strong>{move || if scanning.get() { "Abriendo cámara…" } else { "Escanear código de barras" }}</strong>
-                    <span>"Apunta al código del envase"</span>
                 </span>
             </button>
             {move || scan_error.get().map(|m| view! { <ErrorBox message=m /> })}
 
-            <div class="action-tiles">
-                <button
-                    type="button"
-                    class="action-tile"
-                    class:active=move || mode.get() == Some(Mode::Code)
-                    aria-expanded=move || (mode.get() == Some(Mode::Code)).to_string()
-                    aria-controls="code-panel"
-                    on:click=move |_| toggle(Mode::Code)
-                >
-                    <span class="action-tile-icon" inner_html=icons::KEYBOARD></span>
-                    <strong>"Escribir código"</strong>
-                    <span>"Los números bajo las barras"</span>
+            <ProductSearch searches=searches />
+            <div class="two">
+                <button type="button" class="button ghost" on:click=move |_| nav.push(Route::LabelPhoto(None))>
+                    <Icon svg=icons::CAMERA />"Foto etiqueta"
                 </button>
-                <button
-                    type="button"
-                    class="action-tile"
-                    class:active=move || mode.get() == Some(Mode::Name)
-                    aria-expanded=move || (mode.get() == Some(Mode::Name)).to_string()
-                    aria-controls="name-panel"
-                    on:click=move |_| toggle(Mode::Name)
-                >
-                    <span class="action-tile-icon" inner_html=icons::SEARCH></span>
-                    <strong>"Buscar por nombre"</strong>
-                    <span>"Galletas, pan, cerveza…"</span>
-                </button>
-                <button
-                    type="button"
-                    class="action-tile wide"
-                    on:click=move |_| nav.push(Route::LabelPhoto(None))
-                >
-                    <span class="action-tile-icon" inner_html=icons::CAMERA></span>
-                    <span class="action-tile-text">
-                        <strong>"Foto de los ingredientes"</strong>
-                        <span>"Sin código o sin datos: lee la etiqueta"</span>
-                    </span>
-                </button>
-                <button
-                    type="button"
-                    class="action-tile wide"
-                    on:click=move |_| nav.push(Route::WaiterCard)
-                >
-                    <span class="action-tile-icon" inner_html=icons::LANGUAGES></span>
-                    <span class="action-tile-text">
-                        <strong>"Tarjeta para el restaurante"</strong>
-                        <span>"Explica la celiaquía en 7 idiomas"</span>
-                    </span>
+                <button type="button" class="button ghost" on:click=move |_| nav.push(Route::WaiterCard)>
+                    <Icon svg=icons::LANGUAGES />"Tarjeta celíaca"
                 </button>
             </div>
-
-            <Show when=move || mode.get() == Some(Mode::Code)>
-            <form id="code-panel" class="card form-row" on:submit=move |ev| { ev.prevent_default(); open_code(); }>
-                <label class="label" for="code">"Código de barras"</label>
-                <div class="input-row">
-                    <input
-                        node_ref=code_input
-                        id="code"
-                        class="input"
-                        inputmode="numeric"
-                        autocomplete="off"
-                        enterkeyhint="search"
-                        placeholder="8410000000000"
-                        prop:value=move || code.get()
-                        on:input=move |ev| code.set(event_target_value(&ev))
-                        aria-invalid=move || code_error.get().is_some().then_some("true")
-                        aria-describedby="code-error"
-                    />
-                    <button class="button" type="submit">"Ver"</button>
-                </div>
-                <p id="code-error" class="field-error" role="alert">{move || code_error.get()}</p>
-            </form>
-            </Show>
-
-            <Show when=move || mode.get() == Some(Mode::Name)>
-                <ProductSearch searches=searches />
-            </Show>
             <RecentProducts searches=searches />
-            <ShareButton kind="app" label="Invitar a otra persona celíaca" />
         </section>
     }
 }
@@ -285,7 +183,7 @@ fn still_checking(p: &Product) -> bool {
                 .any(|r| r.code == "SEARCH_PREVIEW"))
 }
 
-/// Search by name. With `initial` it starts with that search, only among the products
+/// Search by name, or by the numbers of a barcode. With `initial` it starts with that search, only among the products
 /// declared gluten free.
 #[component]
 pub fn ProductSearch(
@@ -304,13 +202,10 @@ pub fn ProductSearch(
     let completing = RwSignal::new(false);
     // Each search gets a number; late answers of older searches are ignored.
     let generation = StoredValue::new(0u32);
-    let input = NodeRef::<leptos::html::Input>::new();
-    Effect::new(move |_| {
-        // A search already made shows its results, not the keyboard.
-        if let (Some(el), false) = (input.get(), started) {
-            let _ = el.focus();
-        }
-    });
+    // Earlier searches show up only when she goes to the box, the filters with a search.
+    let focused = RwSignal::new(false);
+    let code_error = RwSignal::new(None::<&'static str>);
+    let nav = use_nav();
 
     // The server completes previews and runs the AI in the background: look again a few
     // times, quietly (no spinner), while something in the list is still being checked.
@@ -375,6 +270,24 @@ pub fn ProductSearch(
 
     let run = move || {
         let q = text.get_untracked().trim().to_string();
+        code_error.set(None);
+        let code: String = q
+            .chars()
+            .filter(|c| !c.is_whitespace() && *c != '-')
+            .collect();
+        if code.len() >= 6 && code.bytes().all(|b| b.is_ascii_digit()) {
+            if valid_code(&code) {
+                nav.push(Route::Product(code));
+            } else {
+                // Nothing of the previous search stays, not even if it arrives late.
+                generation.set_value(generation.get_value() + 1);
+                results.set(None);
+                loading.set(false);
+                completing.set(false);
+                code_error.set(Some("El código tiene 8, 12 o 13 números."));
+            }
+            return;
+        }
         if q.chars().count() < 2 {
             results.set(None);
             completing.set(false);
@@ -394,10 +307,9 @@ pub fn ProductSearch(
 
     view! {
         <form id="name-panel" class="card form-row" role="search" on:submit=move |ev| { ev.prevent_default(); run(); }>
-            <label class="label" for="q">"Nombre del producto"</label>
+            <label class="label" for="q">"Nombre o código de barras"</label>
             <div class="input-row">
                 <input
-                    node_ref=input
                     id="q"
                     class="input"
                     type="search"
@@ -405,9 +317,14 @@ pub fn ProductSearch(
                     placeholder="Galletas, pan, cerveza…"
                     prop:value=move || text.get()
                     on:input=move |ev| text.set(event_target_value(&ev))
+                    on:focus=move |_| focused.set(true)
+                    aria-invalid=move || code_error.get().is_some().then_some("true")
+                    aria-describedby="q-error"
                 />
                 <button class="button" type="submit">"Buscar"</button>
             </div>
+            <p id="q-error" class="field-error" role="alert">{move || code_error.get()}</p>
+            <Show when=move || started || loading.get() || results.with(Option::is_some)>
             <label class="check">
                 <input
                     type="checkbox"
@@ -426,7 +343,8 @@ pub fn ProductSearch(
                     "Solo los que marqué como seguros"
                 </label>
             </Show>
-            <Show when=move || results.with(Option::is_none) && searches.with(|s| !s.is_empty())>
+            </Show>
+            <Show when=move || focused.get() && results.with(Option::is_none) && searches.with(|s| !s.is_empty())>
                 <div class="chips" role="group" aria-label="Búsquedas recientes">
                     {move || searches.get().into_iter().map(|q| {
                         let label = q.clone();
@@ -489,7 +407,6 @@ fn RecentProducts(searches: RwSignal<Vec<String>>) -> impl IntoView {
                 <h2 class="section-title" id="recent-title">"Vistos hace poco"</h2>
                 <Show when=move || items.with(|i| !i.is_empty())
                     fallback=|| view! { <p class="muted small">"Aún no has abierto ningún producto."</p> }>
-                    <p class="muted small">"Ábrelos para ver su análisis actual."</p>
                     <ul class="list">{move || items.get().into_iter().map(row).collect_view()}</ul>
                 </Show>
                 <Show

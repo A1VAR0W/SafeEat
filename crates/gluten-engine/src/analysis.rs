@@ -39,7 +39,7 @@ use crate::{assess_gluten, normalize, GlutenInput};
 
 /// Version of the analysis served by the API: engine layer + rule catalog. Cached
 /// analyses with any other version are recomputed.
-pub const ENGINE_VERSION: &str = "1.2.3+rules.2026.11.13.2";
+pub const ENGINE_VERSION: &str = "1.2.4+rules.2026.12.28";
 
 /// Labelling regime of the source. Under EU law (1169/2011 art. 21) any ingredient made
 /// from a gluten cereal must name it, which changes how vague words are read.
@@ -905,6 +905,15 @@ mod tests {
         // A real composition still decides ("galleta (harina de arroz, azúcar)").
         let a = run("Galleta (harina de arroz, azúcar), sal.");
         assert!(a.items.iter().all(|i| !i.text.starts_with("Galleta")));
+    }
+
+    #[test]
+    fn another_alphabet_never_reassures() {
+        let a = run("Arroz, sal, пшеница.");
+        assert_eq!(a.finding, Some(GlutenFinding::InsufficientInformation));
+        // Spanish letters and marks are read.
+        let a = run("Arroz, azúcar, piñón, limón, sal.");
+        assert_eq!(a.finding, Some(GlutenFinding::NoGlutenIdentified));
     }
 
     #[test]

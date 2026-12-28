@@ -843,7 +843,7 @@ pub struct Meta {
 }
 
 /// `POST /products/read-label`: what the model copied from a label photo, and the rules'
-/// answer on that copy (as unchecked OCR: it may warn, it never reassures).
+/// answer on that copy (it only reassures when the whole label was read).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LabelReading {

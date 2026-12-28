@@ -23,7 +23,7 @@ use regex::{Regex, RegexSet};
 pub use safeeat_contracts::IngredientClass;
 
 /// Catalog version. Part of every cached analysis and AI result identity.
-pub const RULES_VERSION: &str = "2026.11.13.2";
+pub const RULES_VERSION: &str = "2026.12.28";
 /// Date the whole catalog was last reviewed against its sources.
 pub const REVIEWED: &str = "2026-11-13";
 
@@ -568,19 +568,6 @@ pub static RULES: &[Rule] = &[
         sources = &[Eu1169, Face],
     ),
     // ---- 8. Generally compatible ---------------------------------------------------
-    rule!("dextrose", GenerallyCompatible, [
-        (Es, r"dextrosa|glucosa(?:\s+anhidra)?"),
-        (En, r"dextrose|glucose"),
-        (Fr, r"dextrose|glucose"),
-        (It, r"destrosio|glucosio"),
-        (Pt, r"dextrose|glicose|glucose"),
-        (De, r"dextrose|gl[uy][ck]ose"),
-    ],
-        origins = "almidón de maíz, trigo o patata",
-        exception = Some("Si es de trigo, anexo II.1.a la exime: el proceso elimina el gluten"),
-        sources = EXEMPT,
-        note = Some("La dextrosa no representa por sí misma un motivo de alerta por gluten."),
-    ),
     rule!("glucose-syrup", GenerallyCompatible, [
         (Es, r"(?:jarabe|sirope)s?\s+de\s+(?:glucosa|fructosa)(?:\s+y\s+(?:glucosa|fructosa))?|fructosa|jarabe\s+de\s+azucar\s+invertido"),
         (En, r"(?:glucose|fructose|glucose\s+fructose)\s+syrup|fructose|invert\s+sugar\s+syrup"),
@@ -593,6 +580,19 @@ pub static RULES: &[Rule] = &[
         exception = Some("Los de trigo y de cebada están exentos (anexo II.1.a y II.1.c)"),
         sources = EXEMPT,
         note = Some("El jarabe de glucosa no representa un motivo de alerta por gluten, aunque proceda del trigo."),
+    ),
+    rule!("dextrose", GenerallyCompatible, [
+        (Es, r"dextrosa|glucosa(?:\s+anhidra)?"),
+        (En, r"dextrose|glucose"),
+        (Fr, r"dextrose|glucose"),
+        (It, r"destrosio|glucosio"),
+        (Pt, r"dextrose|glicose|glucose"),
+        (De, r"dextrose|gl[uy][ck]ose"),
+    ],
+        origins = "almidón de maíz, trigo o patata",
+        exception = Some("Si es de trigo, anexo II.1.a la exime: el proceso elimina el gluten"),
+        sources = EXEMPT,
+        note = Some("La dextrosa no representa por sí misma un motivo de alerta por gluten."),
     ),
     rule!("maltodextrin", GenerallyCompatible, [
         (Es, r"maltodextrinas?"),
@@ -659,7 +659,7 @@ pub static RULES: &[Rule] = &[
         note = None,
     ),
     rule!("additives", GenerallyCompatible, [
-        (Es, r"(?:acido|acidos)\s+(?:citrico|ascorbico|lactico|acetico|malico|tartarico|sorbico|fosforico|grasos?)|citratos?|ascorbatos?|lactatos?|acetatos?|sorbatos?|benzoatos?|nitritos?|nitratos?|fosfatos?|difosfatos?|trifosfatos?|polifosfatos?|carbonatos?|sulfitos?|metabisulfitos?|glutamatos?|inosinatos?|guanilatos?|ribonucleotidos?|carragenanos?|carrageninas?|gomas?(?:\s+(?:xantana|guar|garrofin|arabiga|arabica|de\s+alfarroba|gelana|gellan|de\s+acacia|de\s+algarrobo))?|xantana|pectinas?|agar(?:\s+agar)?|alginatos?|gelatinas?|lecitinas?(?:\s+de\s+(?:soja|girasol|colza))?|digliceridos|monogliceridos|esteres|tocoferol(?:es)?|extracto\s+rico\s+en\s+tocoferoles|carotenos?|betacarotenos?|curcumina|carmin|cochinilla|clorofilas?|antocianinas?|riboflavina|caramelo|colorante\s+caramelo|celulosa|metilcelulosa|carboximetilcelulosa|konjac|glucomanano|cloruros?(?:\s+de\s+(?:sodio|potasio|calcio|magnesio))?|vitaminas?(?:\s+[a-z0-9]{1,3})?|calcio|hierro|zinc|magnesio|potasio|sodio|yodo|minerales|e\s?[0-9]{3}[a-z]?"),
+        (Es, r"(?:acido|acidos)\s+(?:citrico|ascorbico|lactico|acetico|malico|tartarico|sorbico|fosforico|grasos?)|citratos?|ascorbatos?|lactatos?|acetatos?|sorbatos?|benzoatos?|nitritos?|nitratos?|fosfatos?|difosfatos?|trifosfatos?|polifosfatos?|carbonatos?|sulfitos?|metabisulfitos?|(?:glutamatos?|inosinatos?|guanilatos?|ribonucleotidos?)(?:\s+(?:monosodicos?|disodicos?|de\s+sodio))?|dioxidos?\s+de\s+silicio|carragenanos?|carrageninas?|gomas?(?:\s+(?:xantana|guar|garrofin|arabiga|arabica|de\s+alfarroba|gelana|gellan|de\s+acacia|de\s+algarrobo))?|xantana|pectinas?|agar(?:\s+agar)?|alginatos?|gelatinas?|lecitinas?(?:\s+de\s+(?:soja|girasol|colza))?|digliceridos|monogliceridos|esteres|tocoferol(?:es)?|extracto\s+rico\s+en\s+tocoferoles|carotenos?|betacarotenos?|curcumina|carmin|cochinilla|clorofilas?|antocianinas?|riboflavina|caramelo|colorante\s+caramelo|celulosa|metilcelulosa|carboximetilcelulosa|konjac|glucomanano|cloruros?(?:\s+de\s+(?:sodio|potasio|calcio|magnesio))?|vitaminas?(?:\s+[a-z0-9]{1,3})?|calcio|hierro|zinc|magnesio|potasio|sodio|yodo|minerales|e\s?[0-9]{3}[a-z]?(?:\s?(?:i{1,3}|iv|v))?"),
         (En, r"(?:citric|ascorbic|lactic|acetic|malic|tartaric|sorbic|phosphoric|fatty)\s+acids?|citrates?|ascorbates?|lactates?|phosphates?|carbonates?|sulphites?|sulfites?|glutamates?|gum\s+(?:arabic|acacia)|(?:xanthan|guar|locust\s+bean|gellan|arabic|acacia)\s+gum|pectins?|alginates?|gelatine?|lecithins?|mono\s+and\s+diglycerides|tocopherols?|carotenes?|curcumin|carmine|caramel(?:\s+colou?r)?|cellulose|vitamins?(?:\s+[a-z0-9]{1,3})?|iron|calcium|zinc"),
         (Fr, r"acide\s+(?:citrique|ascorbique|lactique)|gomme\s+(?:xanthane|guar|arabique)|pectine|gelatine|lecithines?|caramel|vitamines?(?:\s+[a-z0-9]{1,3})?"),
         (It, r"acido\s+(?:citrico|ascorbico|lattico)|gomma\s+(?:xantana|di\s+guar)|pectina|lecitina|caramello"),
@@ -690,7 +690,7 @@ pub static RULES: &[Rule] = &[
         (De, r"kartoffeln?"),
     ]),
     rule!("oils-and-fats", NaturallyGlutenFree, [
-        (Es, r"aceites?(?:\s+(?:vegetal(?:es)?|refinados?|virgen(?:\s+extra)?|de\s+[a-z]+(?:\s+(?:alto\s+)?oleico)?))*|grasas?(?:\s+(?:vegetal(?:es)?|de\s+[a-z]+))*|margarina|manteca(?:\s+de\s+[a-z]+)?"),
+        (Es, r"aceites?(?:\s+(?:vegetal(?:es)?|refinados?|virgen(?:\s+extra)?|de\s+[a-z]+(?:\s+(?:alto\s+)?oleico)?))*|grasas?(?:\s+(?:vegetal(?:es)?|de\s+[a-z]+))*|margarina|manteca(?:\s+de\s+[a-z]+)?|girasol|colza"),
         (En, r"(?:[a-z]+\s+)?oils?|(?:vegetable\s+)?fats?|margarine|shortening"),
         (Fr, r"huiles?(?:\s+de\s+[a-z]+)?|graisses?(?:\s+vegetales?)?|margarine"),
         (It, r"oli[oi](?:\s+(?:di\s+[a-z]+|extra\s+vergine))?|grassi?"),
@@ -745,7 +745,7 @@ static DESCRIPTORS: Lazy<Regex> = Lazy::new(|| {
         r"\b(?:de|del|la|el|los|las|lo|y|e|o|u|con|en|al|a|por|para|of|the|with|from|in|and|or|",
         r"et|du|des|le|les|di|della|delle|dei|und|aus|mit|von|do|da|dos|das|com|",
         r"seleccionad[oa]s?|selected|selectionne(?:e|s|es)?|natural(?:es)?|naturel(?:le)?s?|naturale|naturali|naturlich(?:e[nrs]?)?|",
-        r"virgen|extra|vierge|vergine|refinad[oa]s?|refined|raffinee?s?|frit[oa]s?|fried|tostad[oa]s?|toasted|roasted|torrefact[oa]|",
+        r"virgen|extra|vierge|vergine|refinad[oa]s?|refined|raffinee?s?|inflad[oa]s?|puffed|frit[oa]s?|fried|tostad[oa]s?|toasted|roasted|torrefact[oa]|",
         r"deshidratad[oa]s?|dried|dehydrated|sec[oa]s?|polvo|powder|poudre|concentrad[oa]s?|concentrated?|fresc[oa]s?|fresh|frais|fraiche|",
         r"enter[oa]s?|whole|entier|interi|intero|integral(?:es)?|integrale|desnatad[oa]s?|semidesnatad[oa]s?|skimmed|semi|",
         r"pasteurizad[oa]s?|pasteuri[sz]ed|ecologic[oa]s?|biologic[oa]s?|organic|bio|picad[oa]s?|chopped|triturad[oa]s?|crushed|",
@@ -1175,6 +1175,11 @@ pub fn classify(matcher: &str, eu: bool) -> Classification {
     }
 }
 
+/// The text, normalized, without its "sin gluten" mentions.
+pub fn without_claims(text: &str) -> String {
+    CLAIM.replace_all(&crate::normalize(text), " ").into_owned()
+}
+
 /// True when nothing but descriptor words is left ("antioxidante", "en polvo").
 pub fn is_only_descriptors(matcher: &str) -> bool {
     let text = crate::normalize(matcher);
@@ -1327,6 +1332,20 @@ mod tests {
         assert_eq!(class("dextrosa"), GenerallyCompatible);
         assert_eq!(class("aromas naturales"), ContextDependent);
         assert_eq!(classify("dextrosa", true).rule.unwrap().id, "dextrose");
+        for common in [
+            "jarabe de glucosa",
+            "glucose syrup",
+            "E-500ii",
+            "E 503 ii",
+            "glutamato monosódico",
+            "guanilato disódico",
+            "dióxido de silicio",
+        ] {
+            assert_eq!(class(common), GenerallyCompatible, "{common}");
+        }
+        assert_eq!(class("girasol"), NaturallyGlutenFree);
+        assert_eq!(class("arroz inflado"), NaturallyGlutenFree);
+        assert_eq!(class("trigo inflado"), GlutenSource);
     }
 
     #[test]

@@ -238,11 +238,15 @@ fn RestaurantDetail(
             note.set(r.note);
         }
     };
+    let form_item = item.clone();
     let ate_here = move |_| {
         reviewing.set(true);
-        if let Some(form) = document().get_element_by_id(REVIEW_FORM) {
-            form.scroll_into_view();
-        }
+        // Once the form is on the page.
+        request_animation_frame(|| {
+            if let Some(form) = document().get_element_by_id(REVIEW_FORM) {
+                form.scroll_into_view();
+            }
+        });
     };
     view! {
         <article class="stack">
@@ -300,8 +304,8 @@ fn RestaurantDetail(
                 }
             })}
             {(!item.evidence.is_empty()).then(|| view! {
-                <section class="card">
-                    <h3 class="card-title">"¿En qué se basa?"</h3>
+                <details class="card fold">
+                    <summary class="card-title">"¿En qué se basa?"</summary>
                     <ul class="reasons">{item.evidence.iter().map(|e| view! {
                         <li>
                             {e.text.clone()}
@@ -310,11 +314,14 @@ fn RestaurantDetail(
                             })}
                         </li>
                     }).collect_view()}</ul>
-                </section>
+                </details>
             })}
-            <ReviewForm item=item.clone() state=state saved=saved open=reviewing note=note answers=answers />
+            // Stars and review together, only when she wants to tell something.
+            <Show when=move || reviewing.get() || saved.get()>
+                <ReviewForm item=form_item.clone() state=state saved=saved note=note answers=answers />
+                <RatingCard item=form_item.clone() state=state />
+            </Show>
             <CommunityReviews kind="restaurants" id=item.id.clone() on_own=show_earlier />
-            <RatingCard item=item.clone() state=state />
             <ShareButton kind="restaurants" id=item.id.clone() />
             <p class="muted small source">"Esta información viene de la web del local, de páginas de celíacos o de otros usuarios; SafeEat no la verifica ni garantiza cómo se prepara la comida. Pregunta siempre en el local por la contaminación cruzada."</p>
         </article>
@@ -328,7 +335,6 @@ fn ReviewForm(
     item: Restaurant,
     state: RwSignal<Option<Result<Restaurant, Failure>>>,
     saved: RwSignal<bool>,
-    open: RwSignal<bool>,
     note: RwSignal<String>,
     answers: Answers,
 ) -> impl IntoView {
@@ -387,8 +393,8 @@ fn ReviewForm(
         });
     };
     view! {
-        <details id=REVIEW_FORM class="card fold" prop:open=move || open.get() || saved.get() || error.with(Option::is_some)>
-            <summary class="card-title">"¿Has comido aquí? Cuéntalo"</summary>
+        <section id=REVIEW_FORM class="card">
+            <h3 class="card-title">"¿Qué tal has comido?"</h3>
             {if session.0.with(Option::is_none) {
                 view! {
                     <p class="muted">"Inicia sesión para contar tu experiencia."</p>
@@ -433,7 +439,7 @@ fn ReviewForm(
                 <p class="field-ok" role="status">"Gracias, tu reseña se ha guardado."</p>
             </Show>
             {move || error.get().map(|text| view! { <ErrorBox message=text /> })}
-        </details>
+        </section>
     }
 }
 

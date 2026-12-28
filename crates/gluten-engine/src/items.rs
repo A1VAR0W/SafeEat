@@ -125,7 +125,8 @@ pub(crate) struct Budget {
 #[derive(Debug, Clone, PartialEq, Default)]
 pub(crate) struct Parsed {
     pub items: Vec<Item>,
-    /// Ingredients beyond `MAX_ITEMS` or `MAX_INPUT` were not classified one by one.
+    /// Ingredients beyond `MAX_ITEMS` or `MAX_INPUT`, or written in another alphabet
+    /// («пшеница»), were not classified one by one.
     pub truncated: bool,
     /// Opening and closing brackets do not match: compound ingredients may be misread.
     pub unbalanced: bool,
@@ -136,6 +137,16 @@ impl Parsed {
     pub fn incomplete(&self) -> bool {
         self.truncated
     }
+}
+
+/// Letters the rules cannot read (Cyrillic, Greek, Arabic...): normalizing drops them.
+fn has_unreadable_letters(text: &str) -> bool {
+    text.chars().any(|c| {
+        !c.is_ascii() && c > '\u{24f}' && c.is_alphabetic() && {
+            let mut one = [0; 4];
+            crate::normalize(c.encode_utf8(&mut one)).trim().is_empty()
+        }
+    })
 }
 
 /// Items of an ingredient list. Never fails: unreadable parts become items the rules
@@ -181,7 +192,7 @@ pub(crate) fn parse(original: &str) -> Parsed {
     }
     Parsed {
         items,
-        truncated: oversized || budget.lost,
+        truncated: oversized || budget.lost || has_unreadable_letters(original),
         unbalanced: !balanced(text),
     }
 }

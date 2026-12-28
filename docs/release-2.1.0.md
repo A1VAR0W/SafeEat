@@ -6,7 +6,8 @@ Estado a 28 de diciembre de 2026: el código está hecho y probado en local. Ver
 
 - La foto la lee ChatGPT con la sesión iniciada en el servidor (la de quien hace las fotos: OpenAI no permite que otra persona use la cuenta), a través del programa oficial Codex CLI. No usa ninguna API de pago ni automatiza la página web de ChatGPT. Cada foto es una sesión nueva que no se guarda en el servidor (`codex exec --ephemeral`).
 - Solo la ven las cuentas de confianza. Se puede apagar en la misma pantalla con «Leer con ChatGPT».
-- ChatGPT solo copia el texto. El veredicto lo dan las reglas de SafeEat: puede avisar al momento («Contiene gluten»), pero no da nada por bueno hasta que se compara el texto con la etiqueta.
+- ChatGPT solo copia el texto. El veredicto lo dan las reglas de SafeEat: el resultado sale al momento con «Analizado por ChatGPT»: rojo o ámbar solo si se ve gluten o trazas, azul («No se ha encontrado gluten», nunca «apto») si se ha leído la etiqueta entera y las reglas conocen todos los ingredientes, y gris si falta parte o hay un ingrediente dudoso. Para guardarlo con su código hay que comparar el texto con la etiqueta.
+- Las reglas (2026.12.28) reconocen ya «jarabe de glucosa», los E con sufijo («E-500ii»), el glutamato monosódico y el dióxido de silicio, que salían como desconocidos.
 - Usa el modelo pequeño de la cuenta (`gpt-6-luna`), que gasta menos cupo (`MODEL` en `label_reader.rs`).
 - Si ChatGPT no responde o el plan ha llegado a su límite, la foto se lee en el móvil, como hasta ahora.
 
@@ -26,6 +27,11 @@ Estado a 28 de diciembre de 2026: el código está hecho y probado en local. Ver
 - «Buscar parecidos sin gluten» en la ficha de un producto que no lo sea: busca el mismo tipo de producto entre los que declaran ser sin gluten.
 - Aviso al abrir la app, en Guardados y en la ficha cuando cambian los ingredientes o el resultado de un producto guardado. El servidor vuelve a pedir los guardados que llevan más de 7 días sin actualizar (5 por visita). No hay notificaciones con la app cerrada.
 - Corregido: la app se bloqueaba si las listas de Guardados llegaban antes que sus productos.
+
+## Pantallas más sencillas
+
+- Inicio: escanear, un solo buscador (nombre o código), foto, tarjeta y los últimos productos. La invitación pasa a la cuenta.
+- Producto y restaurante: lo importante arriba; las pruebas y el origen de los datos, plegados. El formulario de reseña sale al pulsar «He comido aquí».
 
 ## Mapa sin conexión
 

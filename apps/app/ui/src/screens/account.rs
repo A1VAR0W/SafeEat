@@ -197,6 +197,7 @@ pub fn ProfileScreen() -> impl IntoView {
             </Show>
             <h2 class="group-label">"Aplicación"</h2>
             <crate::update::UpdateCard />
+            <crate::screens::community::ShareButton kind="app" label="Invitar a otra persona celíaca" />
             <div class="settings-group">
                 <button class="settings-row" on:click=logout>
                     <Icon svg=icons::LOG_OUT />

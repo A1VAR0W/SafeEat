@@ -4,16 +4,17 @@
 //! - Tesseract on the phone (`ocr.js`), for everyone else and whenever the first fails:
 //!   the photo never leaves it.
 //!
-//! She can correct the text; then the server's deterministic engine analyses it. A
-//! reading she has not checked against the label may warn, but never gives a favourable
-//! answer (the engine treats it as unchecked OCR).
+//! A whole reading by ChatGPT is answered at once, «Analizado por ChatGPT» (never as
+//! "gluten free"). A reading by the phone, or any text she corrects, goes through the
+//! server's rules engine: until she has checked it against the label it may warn, but
+//! never gives a favourable answer.
 //!
 //! When she comes from a barcode, the text she has checked is stored under it with its
 //! photo: the next scan answers from the database, without asking ChatGPT again.
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use safeeat_contracts::{GlutenStatus, LabelReading, Meta, Product};
+use safeeat_contracts::{GlutenFinding, GlutenStatus, LabelReading, Meta, Product};
 use serde::Deserialize;
 use serde_json::json;
 use wasm_bindgen::prelude::*;
@@ -91,12 +92,27 @@ pub fn ai_legibility(readable: bool, complete: bool) -> Legibility {
     }
 }
 
-/// The first answer after a reading by ChatGPT: a tone, a title and what to do.
-/// Only warnings are answers; anything else says what is still missing.
+/// The answer after a reading by ChatGPT: a tone, a title and what it is based on. Amber
+/// and red only for something seen on the label; finding nothing is blue ("information"),
+/// never green, and what could not be read or recognised is neutral.
 pub fn first_answer(r: &LabelReading) -> (&'static str, String, String) {
     let words = r.gluten_words.join(", ");
-    match r.assessment.status {
-        GlutenStatus::ContainsGluten => (
+    // The ingredients of one group of the analysis, to name them.
+    let named = |title: &str| {
+        crate::verdict::ingredient_groups(&r.assessment.items)
+            .into_iter()
+            .find(|g| g.title == title)
+            .map(|g| {
+                g.items
+                    .into_iter()
+                    .map(|(text, _)| text)
+                    .collect::<Vec<_>>()
+            })
+            .filter(|names| !names.is_empty())
+            .map(|names| names.join(", "))
+    };
+    match (r.assessment.status, r.assessment.finding) {
+        (GlutenStatus::ContainsGluten, _) => (
             "tone-danger",
             "Contiene gluten".into(),
             if words.is_empty() {
@@ -105,7 +121,7 @@ pub fn first_answer(r: &LabelReading) -> (&'static str, String, String) {
                 format!("En la etiqueta se lee: {words}.")
             },
         ),
-        GlutenStatus::MayContainTraces => (
+        (GlutenStatus::MayContainTraces, _) => (
             "tone-caution",
             "Puede contener trazas de gluten".into(),
             "La etiqueta avisa de posibles trazas.".into(),
@@ -113,13 +129,39 @@ pub fn first_answer(r: &LabelReading) -> (&'static str, String, String) {
         _ if !words.is_empty() => (
             "tone-caution",
             "Revisa estas palabras".into(),
-            format!("ChatGPT señala como posible gluten: {words}. Compruébalo en la etiqueta."),
+            format!("Pueden indicar gluten: {words}."),
+        ),
+        _ if !r.complete => (
+            "tone-unknown",
+            "No se ve la etiqueta entera".into(),
+            "En lo que se lee no hay gluten, pero falta una parte. Haz otra foto con toda la lista.".into(),
+        ),
+        // Oats, «harina de tr1go»: the claim on the label does not hide them.
+        (GlutenStatus::GlutenFree, _) => match named("Requieren atención") {
+            Some(names) => (
+                "tone-unknown",
+                "Dice «sin gluten», pero hay dudas".into(),
+                format!("Comprueba en la etiqueta: {names}."),
+            ),
+            None => (
+                "tone-info",
+                "La etiqueta dice «sin gluten»".into(),
+                "Y no se ha encontrado gluten en los ingredientes.".into(),
+            ),
+        },
+        // A photo cut right after the list looks whole to the model.
+        (_, Some(GlutenFinding::NoGlutenIdentified)) => (
+            "tone-info",
+            "No se ha encontrado gluten".into(),
+            "En los ingredientes de la foto. Mira también si el envase avisa de trazas.".into(),
         ),
         _ => (
             "tone-unknown",
-            "No se ha leído gluten, pero falta comprobarlo".into(),
-            "Compara el texto con la etiqueta, marca la casilla y analízalo para ver el resultado."
-                .into(),
+            "No se ha encontrado gluten, pero hay dudas".into(),
+            match named("Requieren atención").or_else(|| named("No reconocidos")) {
+                Some(names) => format!("No sabemos si lleva gluten: {names}."),
+                None => "No hemos podido analizar toda la lista.".into(),
+            },
         ),
     }
 }
@@ -450,7 +492,7 @@ pub fn LabelPhotoScreen(barcode: Option<String>) -> impl IntoView {
                 </label>
                 <label class="button ghost" class:disabled=busy>
                     <Icon svg=icons::IMAGE />
-                    "Elegir de la galería"
+                    "Galería"
                     <input
                         class="visually-hidden"
                         type="file"
@@ -497,21 +539,26 @@ pub fn LabelPhotoScreen(barcode: Option<String>) -> impl IntoView {
             >
                 // Out of date as soon as she corrects the text.
                 {move || answer.get().filter(|_| !edited.get()).map(|(tone, title, detail)| view! {
-                    <div class=format!("notice {tone}") role="status">
-                        <Icon svg=if tone == "tone-unknown" { icons::HELP } else { icons::ALERT } />
-                        <div class="notice-body">
-                            <p><strong>{title}</strong></p>
-                            <p>{detail}</p>
+                    <section class=format!("verdict {tone}") aria-live="polite">
+                        <span class="verdict-icon" inner_html=match tone {
+                            "tone-info" => icons::SPARKLES,
+                            "tone-unknown" => icons::HELP,
+                            _ => icons::ALERT,
+                        }></span>
+                        <div class="verdict-body">
+                            <p class="verdict-brief">"Analizado por ChatGPT"</p>
+                            <p class="verdict-text">{title}</p>
+                            <p class="verdict-brief">{detail}</p>
                         </div>
-                    </div>
+                    </section>
+                    <p class="muted small">"ChatGPT puede equivocarse: échale un ojo a la etiqueta."</p>
                 })}
                 <Show when=move || fell_back.get()>
                     <p class="muted small" role="status">"ChatGPT no ha respondido: el texto se ha leído en tu móvil."</p>
                 </Show>
-                <div class="notice tone-caution" role="note">
-                    <Icon svg=icons::ALERT />
-                    <div class="notice-body"><p>{OCR_WARNING}</p></div>
-                </div>
+                <Show when=move || answer.get().is_none()>
+                    <p class="muted small" role="note">{OCR_WARNING}</p>
+                </Show>
                 {move || match read_quality.get() {
                     Some(Legibility::Illegible) if !edited.get() => view! {
                         <div class="notice tone-danger" role="alert">
@@ -522,7 +569,7 @@ pub fn LabelPhotoScreen(barcode: Option<String>) -> impl IntoView {
                             </div>
                         </div>
                     }.into_any(),
-                    Some(Legibility::Doubtful) if !edited.get() => view! {
+                    Some(Legibility::Doubtful) if !edited.get() && answer.get().is_none() => view! {
                         <div class="notice tone-caution" role="status">
                             <Icon svg=icons::HELP />
                             <div class="notice-body">
@@ -532,7 +579,11 @@ pub fn LabelPhotoScreen(barcode: Option<String>) -> impl IntoView {
                     }.into_any(),
                     _ => ().into_any(),
                 }}
-                <form class="card form-row" on:submit=move |ev| { ev.prevent_default(); analyze(); }>
+                <details class="card fold" prop:open=move || answer.get().is_none() || edited.get()>
+                <summary class="card-title">
+                    {if has_barcode { "Comprobar el texto y guardar el producto" } else { "Texto de la etiqueta" }}
+                </summary>
+                <form class="form-row" on:submit=move |ev| { ev.prevent_default(); analyze(); }>
                     <label class="label" for="ocr-text">"Ingredientes (puedes corregirlos)"</label>
                     <textarea
                         id="ocr-text"
@@ -548,6 +599,7 @@ pub fn LabelPhotoScreen(barcode: Option<String>) -> impl IntoView {
                             reviewed.set(false);
                         }
                     ></textarea>
+                    <Show when=move || has_barcode>
                     <label class="label" for="ocr-name">"Nombre del producto (opcional)"</label>
                     <input
                         id="ocr-name"
@@ -557,6 +609,7 @@ pub fn LabelPhotoScreen(barcode: Option<String>) -> impl IntoView {
                         prop:value=move || name.get()
                         on:input=move |ev| name.set(event_target_value(&ev))
                     />
+                    </Show>
                     <label class="check">
                         <input
                             type="checkbox"
@@ -566,7 +619,7 @@ pub fn LabelPhotoScreen(barcode: Option<String>) -> impl IntoView {
                         />
                         "He comparado el texto con la etiqueta y está completo"
                     </label>
-                    <Show when=move || !(reviewed.get() && confirmable())>
+                    <Show when=move || answer.get().is_none() && !(reviewed.get() && confirmable())>
                         <p class="muted small">
                             "Sin esa comprobación, SafeEat no dará un resultado favorable: la lectura puede haberse saltado palabras."
                         </p>
@@ -598,6 +651,8 @@ pub fn LabelPhotoScreen(barcode: Option<String>) -> impl IntoView {
                             class="button"
                             type="submit"
                             disabled=move || busy() || text.with(|t| t.trim().chars().count() < 3)
+                                // ChatGPT's answer stands until she checks or corrects the text.
+                                || (answer.get().is_some() && !edited.get() && !reviewed.get())
                         >
                             {move || if sending.get() {
                                 "Analizando…"
@@ -609,6 +664,7 @@ pub fn LabelPhotoScreen(barcode: Option<String>) -> impl IntoView {
                         </button>
                     </Show>
                 </form>
+                </details>
             </Show>
         </section>
     }
@@ -651,31 +707,56 @@ mod tests {
         );
     }
 
-    fn reading(status: &str, words: &[&str]) -> LabelReading {
+    fn reading(status: &str, finding: &str, words: &[&str], complete: bool) -> LabelReading {
         serde_json::from_value(json!({
-            "readable": true, "complete": true, "text": "x", "glutenWords": words,
+            "readable": true, "complete": complete, "text": "x", "glutenWords": words,
             "assessment": {
-                "status": status, "confidence": 0.0, "reasons": [], "evidence": [],
-                "engineVersion": "t"
+                "status": status, "finding": finding, "confidence": 0.0, "reasons": [],
+                "evidence": [], "engineVersion": "t"
             }
         }))
         .unwrap()
     }
 
     #[test]
-    fn the_first_answer_warns_but_never_reassures() {
-        let (tone, _, detail) = first_answer(&reading("CONTAINS_GLUTEN", &["trigo"]));
+    fn chatgpt_warns_only_about_what_it_has_seen() {
+        let none = "NO_GLUTEN_IDENTIFIED";
+        let (tone, _, detail) = first_answer(&reading(
+            "CONTAINS_GLUTEN",
+            "DECLARED_GLUTEN",
+            &["trigo"],
+            true,
+        ));
         assert_eq!(tone, "tone-danger");
         assert!(detail.contains("trigo"));
         // The model sees gluten and the rules do not: she is told to look.
         assert_eq!(
-            first_answer(&reading("UNKNOWN", &["frumento"])).0,
+            first_answer(&reading("UNKNOWN", none, &["frumento"], true)).0,
             "tone-caution"
         );
+        // Nothing found in a whole label: information, neither a warning nor a green light.
         for status in ["UNKNOWN", "GLUTEN_FREE"] {
-            let (tone, title, _) = first_answer(&reading(status, &[]));
-            assert_eq!(tone, "tone-unknown");
-            assert!(title.contains("falta comprobarlo"));
+            assert_eq!(
+                first_answer(&reading(status, none, &[], true)).0,
+                "tone-info"
+            );
+        }
+        let mut oats = reading("GLUTEN_FREE", none, &[], true);
+        oats.assessment.items =
+            serde_json::from_value(json!([{ "text": "avena", "class": "OATS" }])).unwrap();
+        let (tone, _, detail) = first_answer(&oats);
+        assert_eq!(tone, "tone-unknown");
+        assert!(detail.contains("avena"));
+        // Half a label, or ingredients the rules do not know, reassure nothing.
+        assert_eq!(
+            first_answer(&reading("GLUTEN_FREE", none, &[], false)).0,
+            "tone-unknown"
+        );
+        for finding in ["AMBIGUOUS_INGREDIENT", "INSUFFICIENT_INFORMATION"] {
+            assert_eq!(
+                first_answer(&reading("UNKNOWN", finding, &[], true)).0,
+                "tone-unknown"
+            );
         }
     }
 

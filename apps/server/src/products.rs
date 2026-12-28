@@ -1146,7 +1146,10 @@ async fn read_label(
         tracing::warn!(error = format!("{error:#}"), "label reader failed");
         ApiError::provider_unavailable()
     })?;
-    let assessment = label_assessment(&reading.text, false);
+    // A whole copy with nothing the model takes for gluten is judged as a read label, not
+    // as text with holes. The app says who read it and never calls it "gluten free".
+    let whole = reading.complete && reading.gluten_words.is_empty();
+    let assessment = label_assessment(&reading.text, whole);
     Ok(Json(LabelReading {
         readable: reading.readable,
         complete: reading.complete,

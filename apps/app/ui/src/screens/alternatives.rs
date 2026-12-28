@@ -9,6 +9,36 @@ use crate::nav::{use_nav, Route};
 use crate::screens::scan::ProductSearch;
 use crate::ui::{Header, Icon};
 
+/// Words that say what a product is, wherever they are in its name.
+const KINDS: [&str; 26] = [
+    "galleta",
+    "galletas",
+    "pan",
+    "panecillos",
+    "tostadas",
+    "picos",
+    "cerveza",
+    "pasta",
+    "macarrones",
+    "espaguetis",
+    "fideos",
+    "lasaña",
+    "cereales",
+    "muesli",
+    "barrita",
+    "barritas",
+    "pizza",
+    "bizcocho",
+    "magdalenas",
+    "croissant",
+    "harina",
+    "chocolate",
+    "croquetas",
+    "nuggets",
+    "salsa",
+    "caldo",
+];
+
 /// What kind of thing it is, from its name: «Galletas Príncipe» → «galletas».
 /// shortcut: the first words of a Spanish name; use the source's categories if they fall short.
 fn kind_of(name: &str, brand: Option<&str>) -> String {
@@ -19,12 +49,14 @@ fn kind_of(name: &str, brand: Option<&str>) -> String {
         .filter(|w| !w.is_empty() && w.parse::<f64>().is_err())
         .skip_while(|w| brand.split(|c: char| !c.is_alphanumeric()).any(|b| b == w))
         .collect();
+    let known = words.iter().position(|w| KINDS.contains(&w.as_str()));
+    let words = &words[known.unwrap_or(0)..];
     let end = match words.get(1).map(String::as_str) {
         // «pan de molde», «barritas de cereales»
         Some("de") => 3,
         _ => 1,
     };
-    words.into_iter().take(end).collect::<Vec<_>>().join(" ")
+    words[..end.min(words.len())].join(" ")
 }
 
 #[component]
@@ -60,6 +92,10 @@ mod tests {
     fn the_kind_is_read_from_the_name() {
         assert_eq!(kind_of("Galletas Príncipe", Some("LU")), "galletas");
         assert_eq!(kind_of("Pan de molde integral", None), "pan de molde");
+        assert_eq!(
+            kind_of("Príncipe Galletas de Chocolate", Some("LU, Prince")),
+            "galletas de chocolate"
+        );
         assert_eq!(
             kind_of("Mahou Cerveza 5 estrellas", Some("Mahou")),
             "cerveza"

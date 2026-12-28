@@ -261,7 +261,7 @@ fn ProductDetail(
                     <p class="verdict-text">{summary.text.clone()}</p>
                     {brief.map(|b| view! { <p class="verdict-brief">{b}</p> })}
                     {summary.warning.map(|w| view! {
-                        <p class="verdict-warning"><span class="icon" inner_html=icons::ALERT></span>{w}</p>
+                        <p class="verdict-brief">{w}</p>
                     })}
                 </div>
             </section>
@@ -338,7 +338,6 @@ fn AnalysisPart(product: Product) -> impl IntoView {
     let (level, level_why) = verdict::evidence_level(&p.assessment);
     let groups = verdict::ingredient_groups(&p.assessment.items);
     let reasons = verdict::shown_reasons(&p.assessment);
-    let has_details = !groups.is_empty() || !p.assessment.evidence.is_empty();
     view! {
         <div class="stack">
             // Certified seal / declaration, with where it comes from.
@@ -352,20 +351,16 @@ fn AnalysisPart(product: Product) -> impl IntoView {
                 </div>
             })}
             <section class=format!("card analysis {}", tone.class())>
-                <h3 class="card-title">
-                    <span class="icon" inner_html=tone.icon()></span>
-                    {verdict::analysis_heading(&p)}
-                </h3>
                 <ul class="reasons">
                     {reasons.into_iter().map(|r| view! { <li>{r}</li> }).collect_view()}
                 </ul>
                 {p.ingredients.is_none().then(|| view! { <LabelPhotoButton barcode=p.barcode.clone() /> })}
-                <p class="muted small">
-                    "Evidencia: " <strong>{level}</strong> ". " {level_why}
-                </p>
-                {has_details.then(|| view! {
-                    <details class="evidence full-analysis">
+                <details class="evidence full-analysis">
                         <summary>"Ver análisis completo"</summary>
+                        <p class="small">{verdict::analysis_heading(&p)}</p>
+                        <p class="muted small">
+                            "Evidencia: " <strong>{level}</strong> ". " {level_why}
+                        </p>
                         {groups.into_iter().map(|g| view! {
                             <section class="analysis-group">
                                 <h4 class="group-title">{g.title} <span class="muted">{format!(" ({})", g.items.len())}</span></h4>
@@ -388,8 +383,7 @@ fn AnalysisPart(product: Product) -> impl IntoView {
                             "Fuente: " {p.source.clone()} " · motor " {p.assessment.engine_version.clone()}
                             ". El texto original está en la pestaña Ingredientes."
                         </p>
-                    </details>
-                })}
+                </details>
             </section>
             // On-server AI second opinion (only when the analysis left it UNKNOWN).
             {verdict::ai_note(&p).map(|ai| view! { <AiCard ai=ai /> })}

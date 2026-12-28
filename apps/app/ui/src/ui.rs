@@ -86,7 +86,7 @@ pub fn SummaryBadge(product: Product) -> impl IntoView {
         </span>
         // The qualifier is part of the answer (AI or community): written out, not an icon.
         {s.warning.map(|w| view! {
-            <span class="muted small badge-note"><span class="icon" inner_html=icons::ALERT></span>{w}</span>
+            <span class="muted small badge-note">{w}</span>
         })}
     }
 }

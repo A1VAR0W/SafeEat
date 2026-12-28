@@ -91,7 +91,7 @@ Está en `crates/gluten-engine/src/catalog.rs` y se carga en memoria.
   - AESAN;
   - FACE;
   - Coeliac UK.
-- **Versión:** `RULES_VERSION = 2026.11.13`.
+- **Versión:** `RULES_VERSION = 2026.12.28`.
 - **Comprobaciones de los tests:**
   - todas las reglas tienen fuentes y explicación;
   - las excepciones legales son estrechas;
