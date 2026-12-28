@@ -1,8 +1,16 @@
 # SafeEat 2.1.0
 
-**Servidor en producción desde el 28-12-2026** (`16401613b637`, migraciones 019 y 020), probada antes en el móvil por cable. Actualizado el mismo día a `c11085c703ed` (migración 021): consulta automática a ChatGPT. Las apps publicadas no cambian. No se ha desplegado en preproducción, por decisión del propietario.
+**Servidor en producción desde el 28-12-2026** (`16401613b637`, migraciones 019 y 020), probada antes en el móvil por cable. Actualizado el mismo día a `c11085c703ed` (migración 021): consulta automática a ChatGPT. Apps 2.1.1 publicadas el mismo día. No se ha desplegado en preproducción, por decisión del propietario.
 
-## Publicado
+## Publicado: apps 2.1.1
+
+Solo cambian los textos al escanear un producto en duda («Preguntando a ChatGPT…», «Analizado por ChatGPT»). Probado antes en el móvil por cable, contra un servidor local, con las pipas 8413164022924.
+
+- **iPhone (SideStore):** `SafeEat-2.1.1-production.ipa`, 11.688.138 bytes, `CFBundleVersion` 21101, SHA-256 `d32ce63a0de81b6bc0be2369b1164feecbb8f2da8f33e1794462ff6247c5c362`. Sin probar en un iPhone real.
+- **Android:** `SafeEat-2.1.1-production.apk` y `SafeEat-latest.apk`, 14.107.628 bytes, versionCode 2000049, run 52360124905, SHA-256 `9b65727ad9339fd76d0572364f91a58475766c1d175a28461f88d922eacde6ea`. Mismo certificado de siempre.
+- **Copias de lo anterior:** `*.bak-2.1.0-20261228`; el enlace `releases/latest.apk` apuntaba a `SafeEat-2.1.0.apk`, que sigue ahí.
+
+## Publicado: 2.1.0
 
 - **iPhone (SideStore):** `SafeEat-2.1.0-production.ipa`, 11.687.810 bytes, `CFBundleVersion` 21001, SHA-256 `f96fd70ff44cc3f383c07238b8f0862e0396616054409c1e415712db0a0bfcbd`. Sin probar en un iPhone real.
 - **Android:** `SafeEat-2.1.0-production.apk` y `SafeEat-latest.apk`, 14.107.628 bytes, versionCode 2000048, run 52306332692, SHA-256 `96a23346ee53f486626ef93ca9ee2e21336c515baf3f01700e4801fc3cb7ecd4`. Firmado con el certificado de siempre (`fac61745…3b9c`): se instala encima.
@@ -13,7 +21,7 @@
 
 ## Pendiente del propietario
 
-- **Aviso de actualización dentro de la app de Android:** necesita la release pública `v2.1.0` en GitHub y cambiar `releases/latest.json`.
+- **Aviso de actualización dentro de la app de Android:** necesita una release pública (`v2.1.1`) en GitHub y cambiar `releases/latest.json`.
 
 ## Foto de ingredientes con ChatGPT
 
@@ -32,7 +40,7 @@
 - Las reglas de SafeEat deciden con lo copiado (ver `SAFETY.md`). Una página web puede avisar, pero nunca tranquilizar: eso solo lo hace una foto reciente del envase.
 - Codex busca en internet con otro programa, `codex-code-mode-host`, que va en la imagen `photo-ai`. Sin él todas las búsquedas salían vacías; ahora una búsqueda que falla no se guarda como «no hay nada».
 - Probado en el servidor el 28-12-2026: fotos en 17 s, webs en 15-21 s, 95 MB de 512. Sin probar desde la app con una cuenta de confianza.
-- Los textos «Preguntando a ChatGPT…» y «Analizado por ChatGPT» al escanear necesitan publicar la app 2.1.1; la 2.1.0 enseña la misma respuesta con los textos anteriores.
+- Los textos «Preguntando a ChatGPT…» y «Analizado por ChatGPT» al escanear salen desde la app 2.1.1; la 2.1.0 enseña la misma respuesta con los textos anteriores.
 
 ## Reseñas de restaurantes
 
