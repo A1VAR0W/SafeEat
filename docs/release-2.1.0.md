@@ -1,6 +1,14 @@
 # SafeEat 2.1.0
 
-**Servidor en producción desde el 28-12-2026** (`16401613b637`, migraciones 019 y 020), probada antes en el móvil por cable. Actualizado el mismo día a `c11085c703ed` (migración 021): consulta automática a ChatGPT. Apps 2.1.1 publicadas el mismo día. No se ha desplegado en preproducción, por decisión del propietario.
+**Servidor en producción desde el 28-12-2026** (`16401613b637`, migraciones 019 y 020), probada antes en el móvil por cable. Actualizado el mismo día a `c11085c703ed` (migración 021): consulta automática a ChatGPT. El 29-12-2026, a `04d3fb93a941` (sin migraciones; copia `safeeat-20261229T022636Z.dump`): respuestas concretas de ChatGPT y reglas 2026.12.29. Apps 2.1.2 publicadas ese día. No se ha desplegado en preproducción, por decisión del propietario.
+
+## Publicado: apps 2.1.2
+
+Quita el cuadro ámbar que salía bajo cualquier respuesta de la IA. Lo demás (decir qué se ha encontrado y dónde) está en el servidor y vale también para apps anteriores. Pantalla vista en un navegador con un servidor local; sin probar en un móvil Android ni en un iPhone.
+
+- **iPhone (SideStore):** `SafeEat-2.1.2-production.ipa`, 11.688.538 bytes, `CFBundleVersion` 21201, SHA-256 `8f8137b936ece88595a899aa840847fdf7398975c4c2d988dabb0fa4fb2250b1`.
+- **Android:** `SafeEat-2.1.2-production.apk` y `SafeEat-latest.apk`, 14.107.628 bytes, versionCode 2000051, run 52432881996, SHA-256 `dbf7815f9d304656ab105407cfea8eaf016ae7d045184702155d5346bd781cb8`. Mismo certificado de siempre.
+- **Copias de lo anterior:** `*.bak-2.1.1-20261229`; el enlace `releases/latest.apk` apuntaba a `SafeEat-2.1.1.apk`, que sigue ahí.
 
 ## Publicado: apps 2.1.1
 
@@ -21,7 +29,7 @@ Solo cambian los textos al escanear un producto en duda («Preguntando a ChatGPT
 
 ## Aviso de actualización en Android
 
-Activo desde el 28-12-2026: release pública [v2.1.1](https://github.com/A1VAR0W/SafeEat/releases/tag/v2.1.1) y `releases/latest.json` con versionCode 2000049 (copia: `latest.json.bak-2.0.5-20261228`). Lo ven las apps de producción anteriores; las de preproducción leen otro fichero y hay que actualizarlas a mano. La ventana de aviso no se ha visto en un móvil con esta versión.
+Desde el 29-12-2026: release pública [v2.1.2](https://github.com/A1VAR0W/SafeEat/releases/tag/v2.1.2) y `releases/latest.json` con versionCode 2000051 (copia: `latest.json.bak-2.1.1-20261229`). Lo ven las apps de producción anteriores; las de preproducción leen otro fichero y hay que actualizarlas a mano. La ventana de aviso no se ha visto en un móvil con esta versión.
 
 ## Foto de ingredientes con ChatGPT
 
