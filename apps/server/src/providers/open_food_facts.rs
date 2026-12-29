@@ -3,8 +3,10 @@
 use std::time::Duration;
 
 use chrono::NaiveDate;
-use safeeat_contracts::{Certification, InformationSource, NutritionInput};
-use safeeat_gluten_engine::{GlutenInput, Origin};
+use safeeat_contracts::{
+    Certification, GlutenStatus, InformationSource, IngredientClass, NutritionInput,
+};
+use safeeat_gluten_engine::{analyze, Context, GlutenInput, Origin};
 use serde_json::{Map, Value};
 
 use super::http::{provider_json, ProviderBudget, TtlCache};
@@ -149,8 +151,52 @@ fn ingredient_language(p: &Map<String, Value>) -> IngredientLanguage {
     }
 }
 
+/// «Trident ® SUGAR FREE STRAWBERRY FLAVOUR»: somebody typed the front of the packet where
+/// the ingredients go. One item no rule knows that names the brand is not a list.
+fn is_the_front(text: &str, brand: Option<&str>) -> bool {
+    let normalized = safeeat_gluten_engine::normalize(text);
+    let names_brand = brand.unwrap_or_default().split(',').any(|b| {
+        let b = safeeat_gluten_engine::normalize(b);
+        b.chars().count() >= 3 && format!(" {normalized} ").contains(&format!(" {b} "))
+    });
+    // With a second part it may carry a warning.
+    let parts = text.trim().trim_end_matches('.');
+    if !names_brand || parts.contains(['.', ',', ';', ':', '(', '[', '\n']) {
+        return false;
+    }
+    let input = GlutenInput {
+        ingredients: Some(text.to_string()),
+        ..Default::default()
+    };
+    let read = analyze(&input, Context::default()).assessment;
+    matches!(&read.items[..], [only] if only.class == IngredientClass::Unrecognized)
+        && read.status == GlutenStatus::Unknown
+        && read.evidence.is_empty()
+}
+
 pub fn normalize_off(value: &Value) -> Option<ExternalProduct> {
-    let p = value.as_object()?;
+    let mut record = value.as_object()?.clone();
+    let brand = match record.get("brands") {
+        Some(Value::String(s)) => Some(s.clone()),
+        Some(Value::Array(a)) => Some(
+            a.iter()
+                .filter_map(Value::as_str)
+                .collect::<Vec<_>>()
+                .join(", "),
+        ),
+        _ => None,
+    };
+    for key in [
+        "ingredients_text_es",
+        "ingredients_text",
+        "ingredients_text_en",
+    ] {
+        if text(&record, key).is_some_and(|t| is_the_front(t, brand.as_deref())) {
+            record.remove(key);
+            record.remove("unknown_ingredients_n");
+        }
+    }
+    let p = &record;
     let code = match p.get("code")? {
         Value::String(s) => s.clone(),
         Value::Number(n) => n.to_string(),
@@ -178,16 +224,6 @@ pub fn normalize_off(value: &Value) -> Option<ExternalProduct> {
     };
     let grade = text(p, "nutrition_grades").map(str::to_uppercase);
     let non_empty = |v: &Option<Vec<String>>| v.as_ref().is_some_and(|v| !v.is_empty());
-    let brand = match p.get("brands") {
-        Some(Value::String(s)) => Some(s.clone()),
-        Some(Value::Array(a)) => Some(
-            a.iter()
-                .filter_map(Value::as_str)
-                .collect::<Vec<_>>()
-                .join(", "),
-        ),
-        _ => None,
-    };
     let labels_list = labels.clone().unwrap_or_default();
     // The list analysed first is the one shown (Spanish when OFF has it). The record's
     // other texts are analysed too and can only add caution.
@@ -536,6 +572,31 @@ impl OpenFoodFacts {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn the_front_of_the_packet_is_not_an_ingredient_list() {
+        let list = |text: &str| {
+            normalize_off(&serde_json::json!({
+                "code": "8723400946052", "product_name": "Bote trident fresa",
+                "brands": "Mondelez,Trident", "ingredients_text": text,
+            }))
+            .unwrap()
+        };
+        let front = list("Trident Ⓡ SUGAR FREE STRAWBERRY FLAVOUR");
+        assert!(front.ingredients.is_none() && front.gluten.ingredients.is_none());
+        assert!(front.alternate_ingredients.is_empty());
+        for kept in [
+            "Trident wheat flour",
+            "Trident malta",
+            "Trident mezcla. Puede contener cereales.",
+            "Trident puede contener trazas de cereales",
+            "Trident goma base, sorbitol",
+            "xqzt",
+            "sorbitol",
+        ] {
+            assert_eq!(list(kept).ingredients.as_deref(), Some(kept));
+        }
+    }
 
     #[test]
     fn label_photos_are_the_newest_public_ones() {

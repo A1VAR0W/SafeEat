@@ -39,7 +39,7 @@ use crate::{assess_gluten, normalize, GlutenInput};
 
 /// Version of the analysis served by the API: engine layer + rule catalog. Cached
 /// analyses with any other version are recomputed.
-pub const ENGINE_VERSION: &str = "1.2.4+rules.2026.12.28";
+pub const ENGINE_VERSION: &str = "1.2.4+rules.2026.12.29";
 
 /// Labelling regime of the source. Under EU law (1169/2011 art. 21) any ingredient made
 /// from a gluten cereal must name it, which changes how vague words are read.
@@ -254,7 +254,7 @@ fn join_names(names: &[String]) -> String {
 fn product_level_claim(clause: &str) -> bool {
     static FILLER: once_cell::sync::Lazy<regex::Regex> = once_cell::sync::Lazy::new(|| {
         regex::Regex::new(concat!(
-            r"\b(?:sin gluten|gluten free|libre de gluten|no contiene gluten|does not contain gluten|",
+            r"\b(?:sin gluten|gluten free|libres? de gluten|no contiene gluten|does not contain gluten|",
             r"sans gluten|glutenfrei|senza glutine|sem gluten|sense gluten|glutenvrij|",
             r"producto|productos|este|esta|es|son|apto|apta|aptos|aptas|para|celiacos|celiac|coeliacs?|",
             r"suitable|for|garantizado|alimento|todo|totalmente|naturalmente|naturally|this|product|is|",

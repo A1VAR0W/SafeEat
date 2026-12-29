@@ -18,8 +18,8 @@ use anyhow::{ensure, Context, Result};
 use base64::Engine as _;
 use chrono::{DateTime, Datelike, NaiveDate, TimeDelta, Utc};
 use safeeat_contracts::{
-    AiItemVerdict, AiOutcome, AiReview, AiVerdict, Assessment, EvidenceSource, GlutenFinding,
-    GlutenStatus, Product, Reason, CHATGPT,
+    AiItemVerdict, AiOutcome, AiReview, AiVerdict, Assessment, EvidenceKind, EvidenceSource,
+    GlutenFinding, GlutenStatus, IngredientClass, IngredientFinding, Product, Reason, CHATGPT,
 };
 use safeeat_gluten_engine::{provenance, RULES_VERSION};
 use serde::{Deserialize, Serialize};
@@ -44,7 +44,7 @@ const MAX_EVIDENCE: usize = 12;
 const PER_HOUR: u32 = 30;
 /// Lookups waiting for their turn; one more is simply asked the next time.
 const MAX_WAITING: usize = 8;
-const PROMPT_VERSION: &str = "2026.12.28-lookup";
+const PROMPT_VERSION: &str = "2026.12.29-lookup";
 
 /// The photos are copied without web search, and the search does not see the photos: a
 /// page can never pass for what the packet says.
@@ -74,7 +74,7 @@ Responde con el JSON del esquema: una entrada en evidence por cada página que d
 ";
 
 const COPY_RULES: &str = "\
-- text: copia literal de la lista de ingredientes, de los avisos de alérgenos y trazas y de las menciones «sin gluten» que se refieran a este producto, en su idioma. No traduzcas, no resumas, no completes palabras y no añadas nada tuyo. Escribe [ilegible] en lo que no se lea.
+- text: copia literal de la lista de ingredientes, de los avisos de alérgenos y trazas y de las menciones «sin gluten» que se refieran a este producto, en su idioma. Si la página es un listado de productos sin gluten, copia el título que lo dice y la línea del producto. No traduzcas, no resumas, no completes palabras y no añadas nada tuyo. Escribe [ilegible] en lo que no se lea. Deja fuera el resto: eslóganes, compromisos, conservación, valores nutricionales.
 - complete: true solo si has visto la lista de ingredientes entera y lo que viene justo después.
 - gluten_words: las palabras copiadas de text que indican trigo, cebada, centeno, avena, espelta, triticale, kamut, malta o gluten como ingrediente o como traza. Lista vacía si no hay ninguna.
 Nada de memoria: si no lo has visto, no lo pongas. Si no hay nada, evidence es una lista vacía.
@@ -317,12 +317,50 @@ impl Read<'_> {
             _ if self.unread => "nombra algo que puede ser gluten",
             _ if self.claims => "pone «sin gluten»",
             _ if self.clean => "no nombra cereales con gluten",
-            _ if self.assessment.finding == Some(GlutenFinding::AmbiguousIngredient) => {
-                "tiene algún ingrediente de origen dudoso"
+            _ => {
+                let whole = self.from.complete || self.ambiguous();
+                let doubt = self.doubt().filter(|_| whole)?;
+                return Some(format!("{}: {doubt}.", self.source()));
             }
-            _ => return None,
         };
         Some(format!("{}: {says}.", self.source()))
+    }
+
+    fn ambiguous(&self) -> bool {
+        self.assessment.finding == Some(GlutenFinding::AmbiguousIngredient)
+    }
+
+    fn unknown_item(&self) -> bool {
+        let unknown = [IngredientClass::Unrecognized, IngredientClass::Other];
+        let mut items = self.assessment.items.iter();
+        items.any(|i| unknown.contains(&i.class))
+    }
+
+    /// The ingredients that keep a list from being clean, by name.
+    fn doubt(&self) -> Option<String> {
+        use IngredientClass::*;
+        let named = |classes: &[IngredientClass]| {
+            let mut names: Vec<String> = Vec::new();
+            // A slogan is not quoted as if it were an ingredient.
+            let phrase = |i: &IngredientFinding| i.text.split_whitespace().count() > 3;
+            for item in self.assessment.items.iter().filter(|i| !phrase(i)) {
+                let name = format!("«{}»", item.text);
+                if classes.contains(&item.class) && !names.contains(&name) {
+                    names.push(name);
+                }
+            }
+            names.truncate(3);
+            (!names.is_empty()).then(|| names.join(", "))
+        };
+        named(&[NeedsOrigin, LikelyGluten, Oats])
+            .map(|names| format!("no aclara el origen de {names}"))
+            .or_else(|| named(&[Unrecognized, Other]).map(|n| format!("no reconocemos {n}")))
+    }
+
+    /// Nothing but parts nobody could read.
+    fn illegible(&self) -> bool {
+        let text = self.from.text.to_lowercase().replace(UNREAD_MARK, "");
+        !text.contains(char::is_alphabetic)
     }
 }
 
@@ -354,6 +392,28 @@ fn combine(item: &Product, evidence: &[Evidence], today: NaiveDate) -> Answer {
     let blocked = unread || item.assessment.finding == Some(GlutenFinding::Contradictory);
     // OFF may have recorded a «sin gluten» after ChatGPT was asked.
     let declared = item.assessment.status == GlutenStatus::GlutenFree;
+    // What the source of the product already doubts ("en:oats") is not cleared by a list.
+    let mut own = item.assessment.evidence.iter();
+    let own_doubt = own.any(|e| e.kind != EvidenceKind::Claim);
+    // A clean list counts while no list as good as it has an ingredient in doubt.
+    let best = reads.iter().find(|r| r.clean).filter(|best| {
+        !reads.iter().any(|r| {
+            r.ambiguous() && (r.weight == 3 || best.weight < 3)
+                || r.from.complete && r.unknown_item() && r.weight >= best.weight
+        })
+    });
+    let own_list_allows = item.assessment.finding == Some(GlutenFinding::NoGlutenIdentified)
+        || item.ingredients.is_none() && !own_doubt;
+    // A product without a list shows the one that was found, still UNKNOWN.
+    let found_list = || {
+        let mut assessment = best
+            .filter(|_| item.ingredients.is_none() && !declared)?
+            .assessment
+            .clone();
+        assessment.reasons.retain(|r| r.code != "OCR_LIMITATION");
+        assessment.provenance = Some(provenance(&assessment, EvidenceSource::Community));
+        Some(assessment)
+    };
     let disagree = |message: &str| {
         let assessment = Assessment {
             status: GlutenStatus::Unknown,
@@ -414,6 +474,16 @@ fn combine(item: &Product, evidence: &[Evidence], today: NaiveDate) -> Answer {
             let message = "El envase pone «SIN GLUTEN». Comprueba que el tuyo también.";
             answer(AiOutcome::NoGlutenSeen, message.into(), None)
         }
+        // A list of its own in doubt is not cleared by another one.
+        (None, _)
+            if !blocked
+                && own_list_allows
+                && old_warning.is_none()
+                && best.is_some_and(|r| r.weight == 3) =>
+        {
+            let message = "No ve gluten en los ingredientes. Mira si tu envase avisa de trazas.";
+            answer(AiOutcome::NoGlutenSeen, message.into(), found_list())
+        }
         (None, Some(claim)) => {
             let message = format!(
                 "«Sin gluten» según {}, sin confirmar. Mira si tu envase lo pone.",
@@ -429,27 +499,31 @@ fn combine(item: &Product, evidence: &[Evidence], today: NaiveDate) -> Answer {
             let message = format!("{line} Es antigua: mira si tu envase dice lo mismo.");
             answer(AiOutcome::Undetermined, message, None)
         }
-        // A list of its own in doubt is not cleared by another one.
-        (None, None)
-            if !blocked
-                && (item.ingredients.is_none()
-                    || item.assessment.finding == Some(GlutenFinding::NoGlutenIdentified))
-                && reads.iter().any(|r| r.clean && r.weight == 3) =>
-        {
-            let message = "No ve gluten en los ingredientes. Mira si tu envase avisa de trazas.";
-            answer(AiOutcome::NoGlutenSeen, message.into(), None)
+        // The list of this barcode in a shop: told, with its ingredients, and still grey.
+        (None, None) if !blocked && own_list_allows && best.is_some_and(|r| r.weight == 2) => {
+            let message = format!(
+                "Los ingredientes que publica {} no nombran gluten. Mira que los de tu envase sean los mismos.",
+                best.map(Read::source).unwrap_or_default()
+            );
+            answer(AiOutcome::Undetermined, message, found_list())
         }
-        (None, None) if !blocked && reads.iter().any(|r| r.clean) => {
+        (None, None) if !blocked && best.is_some() => {
             let message = "Lo que ha encontrado no nombra gluten, pero puede ser de otro envase. Mira el tuyo.";
             answer(AiOutcome::Undetermined, message.into(), None)
         }
-        (None, None) if evidence.is_empty() => {
-            let message = "No ha encontrado más datos. Haz una foto a los ingredientes.";
-            answer(AiOutcome::Undetermined, message.into(), None)
-        }
         (None, None) => {
-            let message = "Lo que ha encontrado no aclara si lleva gluten. Mira tu envase.";
-            answer(AiOutcome::Undetermined, message.into(), None)
+            let doubt = reads.iter().filter(|r| !r.clean).find_map(Read::line);
+            let message = if unread {
+                "Una fuente nombra algo que puede ser gluten. Mira tu envase.".into()
+            } else if let Some(line) = doubt {
+                format!("{line} Mira si tu envase pone «sin gluten».")
+            } else if !reads.is_empty() && reads.iter().all(Read::illegible) {
+                "Las fotos del envase no se leen bien. Haz tú una a los ingredientes.".into()
+            } else {
+                "No ha encontrado una lista de ingredientes clara. Haz una foto a la de tu envase."
+                    .into()
+            };
+            answer(AiOutcome::Undetermined, message, None)
         }
     }
 }
@@ -899,7 +973,10 @@ mod tests {
         ] {
             let a = answer(std::slice::from_ref(&good));
             assert_eq!(a.outcome, AiOutcome::NoGlutenSeen, "{good:?}");
-            assert!(a.assessment.is_none());
+            assert_ne!(status(&a), Some(GlutenStatus::GlutenFree));
+            // A shop that says «sin gluten» as well does not make it worse.
+            let both = answer(&[good, shop(true, "Sin gluten")]);
+            assert_eq!(both.outcome, AiOutcome::NoGlutenSeen);
         }
         for doubtful in [
             photo("2019-04-07", "SIN GLUTEN"),
@@ -920,9 +997,86 @@ mod tests {
         ] {
             let a = answer(std::slice::from_ref(&doubtful));
             assert_eq!(a.outcome, AiOutcome::Undetermined, "{doubtful:?}");
-            assert!(a.assessment.is_none());
+            assert!(matches!(status(&a), None | Some(GlutenStatus::Unknown)));
         }
         assert_eq!(answer(&[]).outcome, AiOutcome::Undetermined);
+    }
+
+    /// Production, 29-12-2026: Trident (8723400946052) got «no aclara si lleva gluten».
+    #[test]
+    fn a_shop_list_without_gluten_is_told_with_its_source_and_stays_grey() {
+        let trident = "Ingredientes: edulcorantes (sorbitol, isomalte, xarope de maltitol, maltitol, aspartame, acessulfame K), goma base, acidificantes (E296, E330, E334), aromas, humidificante (E422), espessante (E414), emulsionante (lecitina de girassol), corantes (E171, E16 3), agente de revestimento (E903), antioxidante (E321). O seu consumo excessivo pode ter efeitos laxativos.Contém uma fonte de fenilalanina..";
+        let unreadable = Evidence {
+            complete: false,
+            ..photo("2026-02-16", "[ilegible]")
+        };
+        let a = answer(&[unreadable.clone(), shop(true, trident)]);
+        assert_eq!(a.outcome, AiOutcome::Undetermined);
+        assert!(a
+            .message
+            .starts_with("Los ingredientes que publica tienda.es no nombran gluten."));
+        assert_eq!(a.lines, ["tienda.es: no nombra cereales con gluten."]);
+        let found = a.assessment.unwrap();
+        assert_eq!(found.status, GlutenStatus::Unknown);
+        assert_eq!(found.finding, Some(GlutenFinding::NoGlutenIdentified));
+        assert!(found.items.iter().any(|i| i.text == "isomalte"));
+        // Another size, or another list in doubt, does not get that far.
+        let other_size = answer(&[shop(false, trident)]);
+        assert!(other_size.assessment.is_none() && other_size.message.contains("otro envase"));
+        let doubt = shop(false, "Ingredientes: maíz, almidón modificado, sal.");
+        assert!(answer(&[shop(true, trident), doubt]).assessment.is_none());
+        let unknown = shop(true, "Ingredientes: maíz, xqzt, sal.");
+        let a = answer(&[shop(true, trident), unknown]);
+        assert!(a.assessment.is_none() && a.message.contains("«xqzt»"));
+        // Only a photo nobody can read.
+        let a = answer(&[unreadable]);
+        assert!(a
+            .message
+            .starts_with("Las fotos del envase no se leen bien"));
+        assert!(a.lines.is_empty() && a.assessment.is_none());
+    }
+
+    #[test]
+    fn a_clean_list_does_not_hide_another_doubt() {
+        // Two recent photos, one of them in doubt.
+        let starch = "Ingredientes: maíz, almidón modificado, sal.";
+        let a = answer(&[photo("2026-04-07", CLEAN), photo("2026-02-16", starch)]);
+        assert_eq!(a.outcome, AiOutcome::Undetermined);
+        assert!(a.assessment.is_none() && a.message.contains("«almidón modificado»"));
+        // Oats among the allergens of the source.
+        let input = safeeat_gluten_engine::GlutenInput {
+            allergens: Some("oats".into()),
+            ..Default::default()
+        };
+        let read = safeeat_gluten_engine::analyze(&input, Default::default());
+        let oats = Product {
+            assessment: read.assessment,
+            ..product()
+        };
+        assert_eq!(oats.assessment.status, GlutenStatus::Unknown);
+        for clean in [photo("2026-04-07", CLEAN), shop(true, CLEAN)] {
+            let a = combine(&oats, &[clean], day("2026-12-28"));
+            assert_eq!(a.outcome, AiOutcome::Undetermined);
+            assert!(a.assessment.is_none());
+        }
+    }
+
+    #[test]
+    fn a_list_in_doubt_says_which_ingredient() {
+        let a = answer(&[shop(true, "Ingredientes: maíz, xqzt, sal.")]);
+        assert_eq!(a.lines, ["tienda.es: no reconocemos «xqzt»."]);
+        assert!(a.message.starts_with("tienda.es: no reconocemos «xqzt»."));
+        let slogan = "Ingredientes: maíz, sal. Comprometidos con el campo desde siempre.";
+        let a = answer(&[shop(true, slogan)]);
+        assert!(a.lines.is_empty() && a.assessment.is_none());
+        assert!(a.message.contains("una lista de ingredientes clara"));
+        let a = answer(&[shop(true, "Ingredientes: maíz, almidón modificado, sal.")]);
+        assert_eq!(
+            a.lines,
+            ["tienda.es: no aclara el origen de «almidón modificado»."]
+        );
+        assert_eq!(a.outcome, AiOutcome::Undetermined);
+        assert!(a.assessment.is_none());
     }
 
     #[test]
@@ -969,6 +1123,12 @@ mod tests {
             a.assessment.unwrap().finding,
             Some(GlutenFinding::Contradictory)
         );
+        // A list without gluten does not lower it.
+        for clean in [photo("2026-04-07", CLEAN), shop(true, CLEAN)] {
+            assert!(combine(&item, &[clean], day("2026-12-28"))
+                .assessment
+                .is_none());
+        }
         // Words nobody could read are enough; a photo from years ago is not.
         let unread = Evidence {
             gluten_words: vec!["пшеница".into()],

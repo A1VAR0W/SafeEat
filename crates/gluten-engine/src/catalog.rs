@@ -23,7 +23,7 @@ use regex::{Regex, RegexSet};
 pub use safeeat_contracts::IngredientClass;
 
 /// Catalog version. Part of every cached analysis and AI result identity.
-pub const RULES_VERSION: &str = "2026.12.28";
+pub const RULES_VERSION: &str = "2026.12.29";
 /// Date the whole catalog was last reviewed against its sources.
 pub const REVIEWED: &str = "2026-11-13";
 
@@ -228,7 +228,7 @@ pub static RULES: &[Rule] = &[
         (De, r"(?:wein|apfel|branntwein)essig"),
     ]),
     rule!("soy-protein", GenerallyCompatible, [
-        (Es, r"proteinas?\s+(?:de\s+)?(?:soja|guisante|patata|arroz|leche|suero)(?:\s+(?:aislada|concentrada|texturizada))?|inulina|fibras?\s+de\s+(?:achicoria|citricos|guisante|bambu|psyllium|manzana)"),
+        (Es, r"proteinas?\s+(?:de\s+)?(?:soja|guisante|patata|arroz|leche|suero)(?:\s+(?:aislada|concentrada|texturizada))?|inulina(?:\s+de\s+achicoria)?|fibras?\s+de\s+(?:achicoria|citricos|guisante|bambu|psyllium|manzana)"),
         (En, r"(?:soy|soya|pea|potato|milk|whey)\s+protein(?:\s+(?:isolate|concentrate))?"),
         (Fr, r"proteines?\s+de\s+(?:soja|pois|lait)"),
     ]),
@@ -236,7 +236,10 @@ pub static RULES: &[Rule] = &[
         // English first: "maltitol syrup" before the Spanish "maltitol".
         (En, r"maltitol(?:\s+syrup)?|isomalt|polyols"),
         (Es, r"(?:jarabe\s+de\s+)?maltitol(?:es)?|isomalt|isomaltulosa|polioles|polialcoholes"),
-        (Pt, r"(?:xarope\s+de\s+)?maltitol|maltitois|poliois"),
+        (Pt, r"(?:xarope\s+de\s+)?maltitol|maltitois|poliois|isomalte"),
+        (Fr, r"sirop\s+de\s+maltitol"),
+        (It, r"(?:sciroppo\s+di\s+)?maltitolo|isomalto"),
+        (De, r"maltit(?:ol)?(?:sirup)?"),
     ],
         origins = "almidón hidrolizado (maíz, trigo...) transformado en un poliol",
         sources = &[Face, CoeliacUk],
@@ -347,6 +350,8 @@ pub static RULES: &[Rule] = &[
         (Es, r"levadura\s+de\s+cerveza"),
         (En, r"brewer\s*s?\s+yeast"),
         (Fr, r"levure\s+de\s+biere"),
+        (It, r"lievito\s+di\s+birra"),
+        (Pt, r"levedura\s+de\s+cerveja"),
         (De, r"bierhefe"),
     ],
         origins = "residuo de la fabricación de cerveza de cebada",
@@ -475,6 +480,8 @@ pub static RULES: &[Rule] = &[
         (Es, r"extractos?\s+de\s+levadura"),
         (En, r"yeast\s+extract"),
         (Fr, r"extrait\s+de\s+levure"),
+        (It, r"estratto\s+di\s+lievito"),
+        (Pt, r"extratos?\s+de\s+levedura"),
         (De, r"hefeextrakt"),
     ],
         origins = "levadura de panadería o de cerveza",
@@ -538,11 +545,11 @@ pub static RULES: &[Rule] = &[
         note_also = Some("Los aromas tampoco demuestran la presencia de gluten."),
     ),
     rule!("spices", ContextDependent, [
-        (Es, r"especias?|hierbas(?:\s+aromaticas)?|curry"),
-        (En, r"spices?|herbs?|curry"),
+        (Es, r"(?:extractos?\s+de\s+)?especias?|hierbas(?:\s+aromaticas)?|curry"),
+        (En, r"spices?(?:\s+extracts?)?|herbs?|curry"),
         (Fr, r"epices|herbes"),
         (It, r"spezie|erbe"),
-        (Pt, r"especiarias|ervas"),
+        (Pt, r"(?:extratos?\s+de\s+)?especiarias|ervas"),
         (De, r"gewurze?|krauter"),
     ],
         origins = "plantas aromáticas; las mezclas pueden llevar harina como antiapelmazante",
@@ -648,10 +655,14 @@ pub static RULES: &[Rule] = &[
         (Es, r"sorbitol|xilitol|eritritol|manitol|sucralosa|aspartamo|acesulfamo(?:\s+k)?|acesulfame(?:\s+k)?|sacarina|ciclamato|esteviol|glucosidos\s+de\s+esteviol|stevia"),
         (En, r"sorbitol|xylitol|erythritol|mannitol|sucralose|aspartame|acesulfame(?:\s+k)?|saccharin|cyclamate|steviol|stevia"),
         (Pt, r"sorbitol|xilitol|eritritol|manitol|sucralose|aspartame|acessulfame(?:\s+k)?|acesulfame(?:\s+k)?|sacarina|ciclamato|glicosidos\s+de\s+esteviol|stevia"),
+        (Fr, r"saccharine|glycosides?\s+de\s+steviol"),
+        (It, r"sorbitolo|xilitolo|eritritolo|mannitolo|sucralosio|saccarina|ciclammato"),
+        (De, r"sorbit|xylit|erythrit|mannit|aspartam|acesulfam(?:\s+k)?|cyclamat|steviolglykoside?"),
     ]),
     rule!("raising-agents", GenerallyCompatible, [
         (Es, r"levaduras?(?:\s+(?:de\s+panaderia|fresca|seca|quimica))?|gasificantes?|impulsor(?:es)?|bicarbonatos?(?:\s+(?:sodico|de\s+sodio|amonico))?"),
         (En, r"yeast|baking\s+(?:soda|powder)|raising\s+agents?"),
+        (Pt, r"leveduras?"),
         (Fr, r"levure|poudre\s+a\s+lever|bicarbonate"),
         (It, r"lievito"),
         (De, r"hefe|backpulver|natron"),
@@ -659,15 +670,24 @@ pub static RULES: &[Rule] = &[
         note = None,
     ),
     rule!("additives", GenerallyCompatible, [
-        (Es, r"(?:acido|acidos)\s+(?:citrico|ascorbico|lactico|acetico|malico|tartarico|sorbico|fosforico|grasos?)|citratos?|ascorbatos?|lactatos?|acetatos?|sorbatos?|benzoatos?|nitritos?|nitratos?|fosfatos?|difosfatos?|trifosfatos?|polifosfatos?|carbonatos?|sulfitos?|metabisulfitos?|(?:glutamatos?|inosinatos?|guanilatos?|ribonucleotidos?)(?:\s+(?:monosodicos?|disodicos?|de\s+sodio))?|dioxidos?\s+de\s+silicio|carragenanos?|carrageninas?|gomas?(?:\s+(?:xantana|guar|garrofin|arabiga|arabica|de\s+alfarroba|gelana|gellan|de\s+acacia|de\s+algarrobo))?|xantana|pectinas?|agar(?:\s+agar)?|alginatos?|gelatinas?|lecitinas?(?:\s+de\s+(?:soja|girasol|colza))?|digliceridos|monogliceridos|esteres|tocoferol(?:es)?|extracto\s+rico\s+en\s+tocoferoles|carotenos?|betacarotenos?|curcumina|carmin|cochinilla|clorofilas?|antocianinas?|riboflavina|caramelo|colorante\s+caramelo|celulosa|metilcelulosa|carboximetilcelulosa|konjac|glucomanano|cloruros?(?:\s+de\s+(?:sodio|potasio|calcio|magnesio))?|vitaminas?(?:\s+[a-z0-9]{1,3})?|calcio|hierro|zinc|magnesio|potasio|sodio|yodo|minerales|e\s?[0-9]{3}[a-z]?(?:\s?(?:i{1,3}|iv|v))?"),
-        (En, r"(?:citric|ascorbic|lactic|acetic|malic|tartaric|sorbic|phosphoric|fatty)\s+acids?|citrates?|ascorbates?|lactates?|phosphates?|carbonates?|sulphites?|sulfites?|glutamates?|gum\s+(?:arabic|acacia)|(?:xanthan|guar|locust\s+bean|gellan|arabic|acacia)\s+gum|pectins?|alginates?|gelatine?|lecithins?|mono\s+and\s+diglycerides|tocopherols?|carotenes?|curcumin|carmine|caramel(?:\s+colou?r)?|cellulose|vitamins?(?:\s+[a-z0-9]{1,3})?|iron|calcium|zinc"),
-        (Fr, r"acide\s+(?:citrique|ascorbique|lactique)|gomme\s+(?:xanthane|guar|arabique)|pectine|gelatine|lecithines?|caramel|vitamines?(?:\s+[a-z0-9]{1,3})?"),
-        (It, r"acido\s+(?:citrico|ascorbico|lattico)|gomma\s+(?:xantana|di\s+guar)|pectina|lecitina|caramello"),
-        (De, r"(?:zitronen|citronen|ascorbin|milch)saure|xanthan|guarkernmehl|johannisbrotkernmehl|pektin|gelatine|lecithine?|karamell"),
-        (Pt, r"acidos?\s+(?:citrico|ascorbico|lactico|acetico|malico|tartarico|sorbico|fosforico)|citratos?|ascorbatos?|lactatos?|fosfatos?|carbonatos?|sulfitos?|tocoferois|tocoferol|extrato\s+rico\s+em\s+tocoferois|gomas?\s+(?:arabica|xantana|guar|de\s+alfarroba|gelana)|pectinas?|alginatos?|gelatina|lecitinas?(?:\s+de\s+(?:soja|girassol|colza))?|carrageninas?|caramelo|celulose|vitaminas?(?:\s+[a-z0-9]{1,3})?"),
+        (Es, r"(?:acido|acidos)\s+(?:citrico|ascorbico|lactico|acetico|malico|tartarico|sorbico|fosforico|grasos?|gordos?)|citratos?|ascorbatos?|lactatos?|acetatos?|sorbatos?|benzoatos?|nitritos?|nitratos?|fosfatos?|difosfatos?|trifosfatos?|polifosfatos?|carbonatos?|sulfitos?|metabisulfitos?|(?:glutamatos?|inosinatos?|guanilatos?|ribonucleotidos?)(?:\s+(?:monosodicos?|disodicos?|de\s+(?:mono|di)?sodio))?|dioxidos?\s+de\s+silicio|carr?agenanos?|carr?ageninas?|bht|bha|tbhq|gomas?(?:\s+(?:de\s+)?(?:xantana|guar|garrofin|arabiga|arabica|de\s+alfarroba|gelana|gellan|de\s+acacia|de\s+algarrobo))?|xantana|pectinas?|agar(?:\s+agar)?|alginatos?|gelatinas?|lecitin[ae]s?(?:\s+d[ei]\s+(?:soja|soia|girasole?|girassol|colza))?|digliceridos|monogliceridos|esteres|tocoferol(?:es)?|extracto\s+rico\s+en\s+tocoferoles|carotenos?|betacarotenos?|curcumina|carmin|cochinilla|clorofilas?|antocianinas?|riboflavina|caramelo|colorante\s+caramelo|celulosa|metilcelulosa|carboximetilcelulosa|konjac|glucomanano|cloruros?(?:\s+de\s+(?:sodio|potasio|calcio|magnesio))?|vitaminas?(?:\s+[a-z0-9]{1,3})?|calcio|hierro|zinc|magnesio|potasio|sodio|potassio|yodo|minerales|e\s?[0-9]{2}\s[0-9]|e\s?[0-9]{3}[a-z]?(?:\s?(?:i{1,3}|iv|v))?"),
+        (En, r"(?:citric|ascorbic|lactic|acetic|malic|tartaric|sorbic|phosphoric|fatty)\s+acids?|citrates?|ascorbates?|lactates?|(?:di|tri|poly)?phosphates?|nitrites?|nitrates?|carbonates?|sulphites?|sulfites?|glutamates?|gum\s+(?:arabic|acacia)|(?:xanthan|guar|locust\s+bean|gellan|arabic|acacia)\s+gum|pectins?|alginates?|gelatine?|(?:(?:sunflower|soya?|rapeseed)\s+)?lecithins?|mono\s+and\s+diglycerides|tocopherols?|carotenes?|curcumin|carmine|caramel(?:\s+colou?r)?|cellulose|vitamins?(?:\s+[a-z0-9]{1,3})?|iron|calcium|zinc"),
+        (Fr, r"acide\s+(?:citrique|ascorbique|lactique|malique|tartrique|acetique)|gomme\s+(?:xanthane|guar|arabique)|pectine|gelatine|lecithines?(?:\s+de\s+(?:tournesol|soja|colza))?|caramel|vitamines?(?:\s+[a-z0-9]{1,3})?"),
+        (It, r"acido\s+(?:citrico|ascorbico|lattico|tartarico)|gomma\s+(?:xantana|di\s+guar|arabica)|pectina|caramello"),
+        (De, r"(?:zitronen|citronen|ascorbin|milch|apfel|wein)saure|gummi\s+arabicum|xanthan|guarkernmehl|johannisbrotkernmehl|pektin|gelatine|(?:sonnenblumen|soja|raps)?lecithine?|karamell"),
+        (Pt, r"acidos?\s+(?:citrico|ascorbico|lactico|acetico|malico|tartarico|sorbico|fosforico)|citratos?|ascorbatos?|lactatos?|fosfatos?|carbonatos?|sulfitos?|tocoferois|tocoferol|extrato\s+rico\s+em\s+tocoferois|gomas?\s+(?:arabica|xantana|guar|de\s+alfarroba|gelana)|pectinas?|alginatos?|gelatina|caramelo|celulose|vitaminas?(?:\s+[a-z0-9]{1,3})?"),
     ],
         note = None,
     ),
+    // The plant is named. "Extracto" alone is not a neutral word: malt, yeast, cereals.
+    rule!("plant-extracts", GenerallyCompatible, [
+        (Es, r"extractos?\s+de\s+(?:pimenton|paprika|cafe|te|romero|vainilla|cacao|curcuma|regaliz|zanahoria|remolacha)"),
+        (Pt, r"extratos?\s+de\s+(?:pimentao|paprica|cafe|cha|alecrim|baunilha|cacau|curcuma|alcacuz|cenoura|beterraba)"),
+        (En, r"(?:paprika|coffee|tea|rosemary|vanilla|cocoa|turmeric|carrot|beetroot)\s+extracts?"),
+        (Fr, r"extraits?\s+(?:de\s+)?(?:paprika|cafe|the|romarin|vanille|cacao|curcuma|carotte)"),
+        (It, r"estratt[oi]\s+di\s+(?:paprica|paprika|caffe|te|rosmarino|vaniglia|cacao|curcuma|carota)"),
+        (De, r"(?:paprika|kaffee|tee|rosmarin|vanille|kakao|kurkuma)extrakte?"),
+    ]),
     // ---- 9. Naturally gluten-free foods -------------------------------------------
     rule!("grains-gluten-free", NaturallyGlutenFree, [
         (Es, r"arroz|maiz|quinoa|quinua|amaranto|mijo|sorgo|teff|tapioca|mandioca|yuca|palomitas"),
@@ -694,7 +714,7 @@ pub static RULES: &[Rule] = &[
         (En, r"(?:[a-z]+\s+)?oils?|(?:vegetable\s+)?fats?|margarine|shortening"),
         (Fr, r"huiles?(?:\s+de\s+[a-z]+)?|graisses?(?:\s+vegetales?)?|margarine"),
         (It, r"oli[oi](?:\s+(?:di\s+[a-z]+|extra\s+vergine))?|grassi?"),
-        (Pt, r"oleos?|azeite|gorduras?"),
+        (Pt, r"(?:oleos?|gorduras?)(?:\s+(?:vegetal|vegetais|de\s+(?:girassol|palma|palmiste|soja|coco|colza|milho|amendoim|karite)))*|azeite"),
         (De, r"(?:raps|sonnenblumen|oliven|palm|palmkern|kokos|soja|mais|distel|lein|erdnuss|sesam|pflanzen|speise)?(?:ol|fett)|margarine"),
     ]),
     rule!("dairy-and-eggs", NaturallyGlutenFree, [
@@ -706,7 +726,7 @@ pub static RULES: &[Rule] = &[
         (De, r"milch[a-z]*|sahne|butter|kase|joghurt|laktose|molke|eier|ei"),
     ]),
     rule!("meat-and-fish", NaturallyGlutenFree, [
-        (Es, r"carnes?(?:\s+de\s+[a-z]+)?|pollo|pavo|cerdo|ternera|vacuno|cordero|conejo|pato|pechugas?|lomo|pescados?|atun|bonito|salmon|bacalao|merluza|sardinas?|anchoas?|caballa|boquerones|gambas?|langostinos?|mejillones|calamar(?:es)?|pulpo|sepia|almejas|berberechos|mariscos?"),
+        (Es, r"carnes?(?:\s+de\s+[a-z]+)?|jamon\s+de\s+cerdo|pollo|pavo|cerdo|ternera|vacuno|cordero|conejo|pato|pechugas?|lomo|pescados?|atun|bonito|salmon|bacalao|merluza|sardinas?|anchoas?|caballa|boquerones|gambas?|langostinos?|mejillones|calamar(?:es)?|pulpo|sepia|almejas|berberechos|mariscos?"),
         (En, r"meat|chicken|turkey|pork|beef|lamb|duck|fish|tuna|salmon|cod|sardines?|anchov(?:y|ies)|mackerel|shrimps?|prawns?|mussels|squid"),
         (Fr, r"viande|poulet|dinde|porc|boeuf|agneau|poisson|thon|saumon|cabillaud|sardines?|crevettes?"),
         (It, r"carne|pollo|tacchino|maiale|manzo|pesce|tonno|salmone|merluzzo|gamberi"),
@@ -714,7 +734,7 @@ pub static RULES: &[Rule] = &[
         (De, r"fleisch|huhn|hahnchen|pute|schwein[a-z]*|rind[a-z]*|fisch|thunfisch|lachs"),
     ]),
     rule!("vegetables-and-fruit", NaturallyGlutenFree, [
-        (Es, r"tomates?|cebollas?|ajos?|pimientos?|pimenton|zanahorias?|espinacas?|lechugas?|calabacin(?:es)?|berenjenas?|pepinos?|apio|puerros?|champinon(?:es)?|setas?|hongos?|brocoli|coliflor|calabazas?|col|repollo|remolacha|alcachofas?|esparragos?|judias?\s+verdes|aceitunas?|olivas?|verduras?|hortalizas?|legumbres?|garbanzos?|lentejas?|judias?|alubias?|frijoles|guisantes?|habas?|soja|altramuz|altramuces|frutas?|manzanas?|naranjas?|limon(?:es)?|limas?|fresas?|platanos?|peras?|uvas?|pasas|melocoton(?:es)?|albaricoques?|pinas?|mangos?|frambuesas?|arandanos?|cerezas?|ciruelas?|higos?|datiles|melon|sandia|kiwi|coco|aguacates?|zumos?(?:\s+de\s+[a-z]+)?|pulpa(?:\s+de\s+[a-z]+)?"),
+        (Es, r"tomates?|cebollas?|ajos?|pimientos?|jalapenos?|pimenton|zanahorias?|espinacas?|lechugas?|calabacin(?:es)?|berenjenas?|pepinos?|apio|puerros?|champinon(?:es)?|setas?|hongos?|brocoli|coliflor|calabazas?|col|repollo|remolacha|alcachofas?|esparragos?|judias?\s+verdes|aceitunas?|olivas?|verduras?|hortalizas?|legumbres?|garbanzos?|lentejas?|judias?|alubias?|frijoles|guisantes?|habas?|soja|altramuz|altramuces|frutas?|manzanas?|naranjas?|limon(?:es)?|limas?|fresas?|platanos?|peras?|uvas?|pasas|melocoton(?:es)?|albaricoques?|pinas?|mangos?|frambuesas?|arandanos?|cerezas?|ciruelas?|higos?|datiles|melon|sandia|kiwi|coco|aguacates?|zumos?(?:\s+de\s+[a-z]+)?|pulpa(?:\s+de\s+[a-z]+)?"),
         (En, r"tomato(?:es)?|onions?|garlic|peppers?|paprika|carrots?|spinach|lettuce|courgettes?|zucchini|aubergines?|eggplants?|cucumbers?|celery|leeks?|mushrooms?|broccoli|cauliflower|pumpkin|olives?|vegetables?|chickpeas?|lentils?|beans?|peas|soy(?:a|beans?)?|fruits?|apples?|oranges?|lemons?|limes?|strawberr(?:y|ies)|bananas?|pears?|grapes?|raisins|peach(?:es)?|apricots?|pineapples?|mangos?|raspberr(?:y|ies)|blueberr(?:y|ies)|cherr(?:y|ies)|plums?|dates|coconut|avocados?|juice"),
         (Fr, r"tomates?|oignons?|ail|poivrons?|carottes?|epinards|courgettes?|aubergines?|champignons?|olives?|legumes|pois\s+chiches|lentilles|haricots|pois|fruits?|pommes?|oranges?|citrons?|fraises?|bananes?|poires?|raisins?|peches?|abricots?|ananas|framboises?|cerises?|jus"),
         (It, r"pomodor[oi]|cipoll[ae]|aglio|peperon[ei]|carot[ae]|spinaci|zucchine|melanzane|funghi|olive|verdure|legumi|ceci|lenticchie|fagioli|piselli|frutta|mel[ae]|arance|limon[ei]|fragole|banane|pere|uva|pesche|albicocche|ananas|lamponi|ciliegie|succo"),
@@ -758,6 +778,7 @@ static DESCRIPTORS: Lazy<Regex> = Lazy::new(|| {
         r"g|mg|kg|ml|cl|l|cada|calidad|categoria|primera|nacional|espana|espanola|tipo|variedad|especial|",
         r"clasic[oa]s?|agricultura|ue|agricola|cultivad[oa]s?|salvaje|congelad[oa]s?|laminad[oa]s?|rodajas|dados|cubos|tiras|hojas|",
         r"granos?|en|grano|alto|oleico|rojo|roja|rojos|rojas|verde|verdes|amarill[oa]s?|tierno|tierna|duro|dura|",
+        r"em|po|m|p|pt|es|fr|gb|it|desgrasad[oa]s?|magr[oa]s?|baj[oa]s?|origem|vegetais|naturais|monosodic[oa]s?|disodic[oa]s?|disodio|monosodio|estabilizadores?|",
         r"anhidr[oa]|instantane[oa]|soluble|natives?|nativ[oa]|enriquecid[oa]s?|fortified|enriched|",
         r"aislad[oa]|isolate|texturizad[oa]|hidrolizad[oa]s?|estabilizad[oa]s?|emulsionad[oa]|reconstituid[oa]s?|",
         r"emulgentes?|emulsionantes?|antioxidantes?|conservador(?:es)?|conservantes?|estabilizantes?|acidulantes?|",
@@ -776,7 +797,7 @@ static DESCRIPTORS: Lazy<Regex> = Lazy::new(|| {
 
 /// Claim phrases inside an item ("harina de arroz sin gluten"): masked, never a gluten word.
 static CLAIM: Lazy<Regex> = Lazy::new(|| {
-    Regex::new(r"\b(?:sin\s+gluten|gluten\s+free|libre\s+de\s+gluten|sans\s+gluten|glutenfrei|senza\s+glutine|sem\s+gluten|sense\s+gluten|glutenvrij)\b")
+    Regex::new(r"\b(?:sin\s+gluten|gluten\s+free|libres?\s+de\s+gluten|sans\s+gluten|glutenfrei|senza\s+glutine|sem\s+gluten|sense\s+gluten|glutenvrij)\b")
         .expect("valid regex")
 });
 
@@ -940,6 +961,7 @@ const WARNING_WORDS: &[&str] = &[
     "pode",
     "may",
     "producir",
+    "produzir",
     "provocar",
     "ter",
     "have",
@@ -952,10 +974,30 @@ const WARNING_WORDS: &[&str] = &[
     "laxativos",
     "laxativo",
     "laxative",
+    "une",
+    "consommation",
+    "peut",
+    "avoir",
+    "effets",
+    "laxatifs",
+    "eccessivo",
+    "puo",
+    "avere",
+    "effetti",
+    "lassativi",
     "seu",
     "su",
     "its",
     "an",
+];
+/// "Este producto no contiene alérgenos declarados", as shops fill it in. It clears nothing.
+const NO_ALLERGENS: &[&str] = &[
+    "este",
+    "producto",
+    "no",
+    "contiene",
+    "alergenos",
+    "declarados",
 ];
 /// Words that never count either way.
 const FILLER: &[&str] = &[
@@ -993,6 +1035,9 @@ pub fn set_aside(matcher: &str, classified: &Classification) -> Option<&'static 
     {
         return None;
     }
+    if all.len() >= 4 && all.iter().all(|w| NO_ALLERGENS.contains(&w.as_str())) {
+        return Some(&CONSUMER_WARNING);
+    }
     // Descriptors ("edulcorantes", "antioxidante") are neutral too.
     let content: Vec<&String> = all.iter().filter(|w| !is_only_descriptors(w)).collect();
     let total = content.len();
@@ -1009,7 +1054,10 @@ pub fn set_aside(matcher: &str, classified: &Classification) -> Option<&'static 
         return Some(&NUTRITION_TABLE);
     }
     let anchored = content.iter().any(|w| {
-        w.starts_with("fenilalanin") || w.starts_with("phenylalanin") || w.starts_with("laxa")
+        w.starts_with("fenilalanin")
+            || w.starts_with("phenylalanin")
+            || w.starts_with("laxa")
+            || w.starts_with("lassativ")
     });
     let foreign = content
         .iter()
@@ -1250,8 +1298,26 @@ mod tests {
             ("acessulfame k", GenerallyCompatible),
             ("sucralose", GenerallyCompatible),
             ("goma arabica", GenerallyCompatible),
+            // The Trident list of a Portuguese shop (8723400946052)
+            ("isomalte", GenerallyCompatible),
+            ("xarope de maltitol", GenerallyCompatible),
+            ("lecitina de girassol", GenerallyCompatible),
+            ("e16 3", GenerallyCompatible),
+            // French, Italian, German
+            ("sirop de maltitol", GenerallyCompatible),
+            ("lecithine de tournesol", GenerallyCompatible),
+            ("acide malique", GenerallyCompatible),
+            ("isomalto", GenerallyCompatible),
+            ("sciroppo di maltitolo", GenerallyCompatible),
+            ("lecitina di girasole", GenerallyCompatible),
+            ("gomma arabica", GenerallyCompatible),
+            ("maltitsirup", GenerallyCompatible),
+            ("mannit", GenerallyCompatible),
+            ("apfelsaure", GenerallyCompatible),
+            ("sonnenblumenlecithin", GenerallyCompatible),
             // English
             ("maltitol syrup", GenerallyCompatible),
+            ("sunflower lecithin", GenerallyCompatible),
             ("glycerol", GenerallyCompatible),
             ("glycerine", GenerallyCompatible),
             ("citric acid", GenerallyCompatible),
@@ -1268,6 +1334,38 @@ mod tests {
         );
         // Outside EU labelling a gum base says nothing about its components.
         assert_eq!(classify("gum base", false).class, NeedsOrigin);
+    }
+
+    #[test]
+    fn everyday_ingredients_are_known_and_their_neighbours_with_gluten_too() {
+        for (text, expected) in [
+            ("glutamato de monosodio", GenerallyCompatible),
+            ("5'ribonucleotidos de disodio", GenerallyCompatible),
+            ("extracto de pimenton", GenerallyCompatible),
+            ("extracto de especias", ContextDependent),
+            ("cacao en polvo desgrasado", NaturallyGlutenFree),
+            ("oleo de girassol", NaturallyGlutenFree),
+            ("cebola em po", NaturallyGlutenFree),
+            ("p maltitois", GenerallyCompatible),
+            ("sodium nitrite", GenerallyCompatible),
+            ("goma de guar", GenerallyCompatible),
+            // The new words never reach these.
+            ("extracto de malta", GlutenSource),
+            ("extrato de malte", GlutenSource),
+            ("oleo de trgio", NeedsOrigin),
+            ("gordura de xqzt", Unrecognized),
+            ("oleo de germen de trigo", GlutenSource),
+            ("levedura de cerveja", LikelyGluten),
+            ("lievito di birra", LikelyGluten),
+            ("extrato de levedura", NeedsOrigin),
+            ("estratto di lievito", NeedsOrigin),
+            ("extracto natural de levadura", Unrecognized),
+            ("extracto de xqzt", Unrecognized),
+            ("extractos vegetales", Unrecognized),
+            ("e14 42", Unrecognized),
+        ] {
+            assert_eq!(class(text), expected, "{text}");
+        }
     }
 
     fn aside(text: &str) -> Option<&'static str> {
@@ -1287,10 +1385,23 @@ mod tests {
             ),
             ("Valor energético kJ kcal", "nutrition-table"),
             ("Contiene una fuente de fenilalanina", "consumer-warning"),
+            ("Este producto no contiene", "consumer-warning"),
             ("Contém uma fonte de fenilalanina", "consumer-warning"),
+            (
+                "O seu consumo excessivo pode produzir efeitos laxativos",
+                "consumer-warning",
+            ),
             ("Contains a source of phenylalanine", "consumer-warning"),
             (
                 "Un consumo excesivo puede producir efectos laxantes",
+                "consumer-warning",
+            ),
+            (
+                "Une consommation excessive peut avoir des effets laxatifs",
+                "consumer-warning",
+            ),
+            (
+                "Un consumo eccessivo può avere effetti lassativi",
                 "consumer-warning",
             ),
             (

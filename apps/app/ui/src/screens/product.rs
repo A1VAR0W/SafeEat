@@ -419,10 +419,7 @@ fn AiCard(ai: AiNote) -> impl IntoView {
             {ai.items.iter().any(|i| i.verdict == AiVerdict::KnownGluten).then(|| view! {
                 <p class="muted small">"Una sospecha de la IA no es una advertencia del fabricante: compruébalo en el envase."</p>
             })}
-            <div class="ai-warning">
-                <span class="icon" inner_html=icons::ALERT></span>
-                <p>"No es una certificación. La IA puede equivocarse y no detecta trazas ni contaminación cruzada. Revisa siempre la etiqueta."</p>
-            </div>
+            <p class="muted small">"La IA puede equivocarse y no ve la contaminación cruzada. Manda lo que ponga tu envase."</p>
             {(ai.model != safeeat_contracts::CHATGPT).then(|| view! { <p class="muted small">{ai.model.clone()}</p> })}
         </section>
     }

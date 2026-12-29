@@ -436,19 +436,6 @@ button {
   display: grid;
   gap: var(--space-2);
 }
-.ai-warning {
-  display: flex;
-  gap: var(--space-2);
-  align-items: flex-start;
-  padding: var(--space-3);
-  border-radius: var(--radius-sm);
-  background: var(--caution-bg);
-  color: var(--caution);
-  border: 1px solid var(--caution-line);
-}
-.ai-warning p {
-  color: var(--text);
-}
 
 .badge {
   display: inline-flex;

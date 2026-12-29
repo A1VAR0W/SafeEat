@@ -123,13 +123,13 @@ const OTHER_HAZARDS: &str = "gluten|glutine|malta|malt|malte|malz[a-z0-9]*";
 // A negation only cancels the hazard it governs: it must come right before it, separated
 // at most by filler words or other hazards ("no contiene harina de trigo ni cebada").
 // "Harina de trigo, no contiene leche" and "cerveza sin alcohol de cebada" stay positive.
-const NEGATIONS: &str = "no|not|sin|s[1l]n|ni|nor|never|nunca|without|free from|libre de|exent[oa]s? de|ausencia de|sans|ohne|senza|sem|sense|kein[a-z0-9]*";
+const NEGATIONS: &str = "no|not|sin|s[1l]n|ni|nor|never|nunca|without|free from|libres? de|exent[oa]s? de|ausencia de|sans|ohne|senza|sem|sense|kein[a-z0-9]*";
 const FILLERS: &str = "de|del|la|el|los|las|lo|of|the|any|added|anadid[oa]s?|harinas?|flour|con|contienen?|contener|contain|contains|containing|es|is|un|una|a|an|trazas|traces|y|e|o|u|and|or|derivados|productos|ingredientes|ingredients|que|contengan|with|tiene|lleva";
 
 static HAZARDS: Lazy<Regex> = Lazy::new(|| re(&format!(r"\b({CEREALS}|{OTHER_HAZARDS}|{OATS})\b")));
 static FREE_CLAIM: Lazy<Regex> = Lazy::new(|| {
     re(
-        r"\b(sin gluten|gluten free|libre de gluten|no contiene gluten|does not contain gluten|sans gluten|glutenfrei|senza glutine|sem gluten|sense gluten|glutenvrij)\b",
+        r"\b(sin gluten|gluten free|libres? de gluten|no contiene gluten|does not contain gluten|sans gluten|glutenfrei|senza glutine|sem gluten|sense gluten|glutenvrij)\b",
     )
 });
 static NEGATION_BEFORE: Lazy<Regex> = Lazy::new(|| {
@@ -167,7 +167,7 @@ static NEGATION_WORDS: Lazy<Regex> =
     Lazy::new(|| re(r"\b(no|not|never|nunca|fals[oa]|fake|without)\b"));
 static NEGATED_CLAIM: Lazy<Regex> = Lazy::new(|| {
     re(
-        r"\b(no|not|without)\s+(?:es\s+|is\s+|a\s+|un\s+)?(?:sin gluten|gluten free|libre de gluten)\b",
+        r"\b(no|not|without)\s+(?:es\s+|is\s+|a\s+|un\s+)?(?:sin gluten|gluten free|libres? de gluten)\b",
     )
 });
 static PRECAUTION: Lazy<FancyRegex> = Lazy::new(|| {
@@ -400,6 +400,19 @@ mod tests {
             origin: Some(Origin::Provider),
             ..Default::default()
         }
+    }
+
+    /// Condis' list of gluten-free products was read as «contains gluten».
+    #[test]
+    fn the_plural_of_a_gluten_free_claim_is_a_claim() {
+        let status = |text: &str| assess_gluten(&input(text)).status;
+        let list = "Listado de productos LIBRES DE GLUTEN. Lomo embuchado";
+        assert_eq!(status(list), GlutenStatus::GlutenFree);
+        assert_eq!(
+            status("Libres de gluten. Harina de trigo"),
+            GlutenStatus::ContainsGluten
+        );
+        assert_ne!(status("No libres de gluten"), GlutenStatus::GlutenFree);
     }
 
     #[test]

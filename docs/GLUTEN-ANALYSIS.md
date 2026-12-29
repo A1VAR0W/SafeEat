@@ -77,7 +77,7 @@ Si el dato procede de la comunidad de Open Food Facts:
 
 Está en `crates/gluten-engine/src/catalog.rs` y se carga en memoria.
 
-- **Contenido:** 51 reglas y una regla para palabras mal escritas.
+- **Contenido:** 55 reglas y una regla para palabras mal escritas.
 - **Campos de cada regla:**
   - identificador;
   - términos en ES, EN, FR, IT, PT y DE, más algunos en CA y NL;
@@ -91,7 +91,7 @@ Está en `crates/gluten-engine/src/catalog.rs` y se carga en memoria.
   - AESAN;
   - FACE;
   - Coeliac UK.
-- **Versión:** `RULES_VERSION = 2026.12.28`.
+- **Versión:** `RULES_VERSION = 2026.12.29`.
 - **Comprobaciones de los tests:**
   - todas las reglas tienen fuentes y explicación;
   - las excepciones legales son estrechas;
